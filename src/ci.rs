@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -85,6 +85,7 @@ pub struct Ci {
     watch: Option<Instant>,
     jobs: HashMap<u64, Vec<Job>>,
     jobs_rx: HashMap<u64, Fetch>,
+    stale: HashSet<u64>,
 }
 
 const RUNS_JQ: &str = r#".[] | [.databaseId, .headSha, .status, .conclusion, .workflowName, .event, .headBranch, (.createdAt|fromdateiso8601? // 0), (.startedAt|fromdateiso8601? // 0), (.updatedAt|fromdateiso8601? // 0), .displayTitle] | @tsv"#;
@@ -102,6 +103,7 @@ impl Ci {
             watch: None,
             jobs: HashMap::new(),
             jobs_rx: HashMap::new(),
+            stale: HashSet::new(),
         };
         if ci.slug.is_some()
             && let Ok(text) = std::fs::read_to_string(ci.dir.join("mg-ci"))
@@ -148,15 +150,18 @@ impl Ci {
     }
 
     pub fn jobs(&mut self, run: u64) -> Option<&[Job]> {
-        if !self.jobs.contains_key(&run) && !self.jobs_rx.contains_key(&run) {
+        let fresh = self.jobs.contains_key(&run) && !self.stale.contains(&run);
+        if !fresh && !self.jobs_rx.contains_key(&run) {
+            self.stale.remove(&run);
             match self.cache_path(run).and_then(|p| std::fs::read_to_string(p).ok()) {
                 Some(text) => {
                     self.jobs.insert(run, parse_jobs(&text));
                 }
                 None => {
-                    let slug = self.slug.clone()?;
-                    let args = vec!["run".into(), "view".into(), run.to_string(), "-R".into(), slug, "--json".into(), "jobs".into(), "--jq".into(), JOBS_JQ.into()];
-                    self.jobs_rx.insert(run, gh(args));
+                    if let Some(slug) = self.slug.clone() {
+                        let args = vec!["run".into(), "view".into(), run.to_string(), "-R".into(), slug, "--json".into(), "jobs".into(), "--jq".into(), JOBS_JQ.into()];
+                        self.jobs_rx.insert(run, gh(args));
+                    }
                 }
             }
         }
@@ -226,9 +231,7 @@ impl Ci {
             .map(|r| r.id)
             .collect();
         let changed = !stale.is_empty() || runs.len() != self.runs.len();
-        for id in stale {
-            self.jobs.remove(&id);
-        }
+        self.stale.extend(stale);
         self.by_sha.clear();
         for r in &runs {
             let state = self.by_sha.entry(r.sha).or_insert(r.state);
