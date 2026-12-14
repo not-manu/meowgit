@@ -11,24 +11,30 @@ use crate::ci::{self, State};
 use crate::diff::LineKind;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::git::{Change, Commit, Kind, Sync};
+use crate::picker::Picker;
 use crate::popup::{Action, Popup};
 use crate::theme::{self, *};
 use crate::tree::{Row, TreeView};
 
-pub fn draw(f: &mut Frame, app: &mut App) {
+fn layout(f: &mut Frame, widest: usize) -> [Rect; 3] {
     let screen = f.area();
     f.render_widget(Paragraph::new("").style(Style::new().bg(PANEL)), screen);
     let body = Rect { width: screen.width.saturating_sub(2), height: screen.height.saturating_sub(1), ..screen };
     let [main, _, status] =
         Layout::vertical([Constraint::Fill(1), Constraint::Length(1), Constraint::Length(1)]).areas(body);
-    let widest = app.status.rows.iter().map(row_width).max().unwrap_or(0) as u16;
-    let left_width = (widest + 6).max(main.width * 3 / 10).clamp(44, (main.width * 2 / 5).max(44));
-    let [left, _, diff] =
+    let left_width = (widest as u16 + 6).max(main.width * 3 / 10).clamp(44, (main.width * 2 / 5).max(44));
+    let [left, _, right] =
         Layout::horizontal([Constraint::Length(left_width), Constraint::Length(3), Constraint::Fill(1)]).areas(main);
-    let diff = Rect { y: diff.y + 1, height: diff.height.saturating_sub(1), ..diff };
-    app.page = diff.height.saturating_sub(1) as usize;
     f.render_widget(Paragraph::new("").style(Style::new().bg(BLACK)), Rect { height: screen.height, ..left });
     let inner = Rect { y: left.y + 1, height: left.height.saturating_sub(1), ..left };
+    let right = Rect { y: right.y + 1, height: right.height.saturating_sub(1), ..right };
+    [inner, right, status]
+}
+
+pub fn draw(f: &mut Frame, app: &mut App) {
+    let widest = app.status.rows.iter().map(row_width).max().unwrap_or(0);
+    let [inner, diff, status] = layout(f, widest);
+    app.page = diff.height.saturating_sub(1) as usize;
     let views = app.views();
     let weight = |v: &View| Constraint::Fill(if matches!(v, View::Branches | View::Actions) { 1 } else { 2 });
     let panels = Layout::vertical(views.iter().map(weight)).split(inner);
@@ -740,21 +746,93 @@ fn draw_hints(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
     let track = app.branches.iter().find(|b| b.current).map_or(String::new(), |b| track_text(b.track));
     let pushing = if app.pushing.is_some() { format!(" {} pushing", spinner()) } else { String::new() };
     let right = Line::styled(format!(" {}@{}{track}{pushing} ", app.name, app.branch), Style::new().fg(TX2));
-    let (mut left, hints) = match (&app.error, &app.job) {
+    let (left, hints) = match (&app.error, &app.job) {
         (_, Some((job, _))) => (vec![Span::styled(format!(" {} {job} ", spinner()), Style::new().fg(TX2))], Vec::new()),
         (Some(e), _) => (vec![Span::styled(format!(" {e} "), Style::new().fg(RED))], Vec::new()),
         _ => (search_spans(app), hints(app)),
     };
+    draw_bar(f, area, left, &hints, right, &mut hits.keys);
+}
+
+fn draw_bar(f: &mut Frame, area: Rect, mut left: Vec<Span>, hints: &[(&str, &str)], right: Line, keys: &mut Vec<(Rect, KeyCode)>) {
     let skip = spans_width(&left) as u16;
-    left.extend(hint_spans(&hints));
+    left.extend(hint_spans(hints));
     let left = Line::from(left);
     let right_width = right.width() as u16;
     let [l, _, r] =
         Layout::horizontal([Constraint::Fill(1), Constraint::Length(2), Constraint::Length(right_width)]).areas(area);
     let l = Rect { x: l.x + 1, width: (left.width() as u16).min(l.width.saturating_sub(1)), ..l };
-    hits.keys.extend(hint_hits(&hints, l.x + skip, l));
+    keys.extend(hint_hits(hints, l.x + skip, l));
     f.render_widget(Paragraph::new(left).style(Style::new().bg(UI_FAINT)), l);
     f.render_widget(Paragraph::new(right).style(Style::new().bg(UI_FAINT)), r);
+}
+
+pub fn draw_picker(f: &mut Frame, picker: &mut Picker) {
+    let shown = picker.shown();
+    let widest = shown.iter().map(|r| r.width() + 4).max().unwrap_or(0);
+    let [area, right, status] = layout(f, widest);
+    let (sel, len) = (picker.sel, shown.len());
+    let mut title = vec![Span::raw(" ")];
+    title.extend(panel_title("", "repos", Some(true)));
+    if len > 0 {
+        title.push(Span::styled(format!("  {} of {len}", sel + 1), Style::new().fg(TX3)));
+    }
+    f.render_widget(Paragraph::new(Line::from(title)), Rect { height: 1, ..area });
+    if picker.scanning() {
+        let dots = Paragraph::new(Line::styled(spinner(), Style::new().fg(TX2))).alignment(Alignment::Right);
+        f.render_widget(dots, Rect { x: area.x + 1, width: area.width.saturating_sub(4), height: 1, ..area });
+    }
+    let list = Rect { x: area.x + 1, y: area.y + 1, width: area.width.saturating_sub(2), height: area.height.saturating_sub(2) };
+    let height = list.height as usize;
+    let top = if (picker.top..picker.top + height).contains(&sel) { picker.top } else { window(sel, len, height) };
+    let lines: Vec<Line> = match shown.is_empty() {
+        true if picker.scanning() => Vec::new(),
+        true => vec![Line::styled(if picker.filter.is_empty() { "  no repos in here" } else { "  no matches" }, Style::new().fg(TX3))],
+        false => shown[top..]
+            .iter()
+            .take(height)
+            .enumerate()
+            .map(|(i, repo)| {
+                let (parent, name) = repo.rsplit_once('/').unwrap_or(("", repo));
+                let room = (list.width as usize).saturating_sub(name.width() + 4);
+                let parent = match parent.chars().count() {
+                    n if n > room => format!("…{}", parent.chars().skip(n + 1 - room.max(1)).collect::<String>()),
+                    _ => parent.to_string(),
+                };
+                let parent = format!("{parent:<room$}");
+                let line = Line::from(vec![
+                    Span::styled(format!("  {name}  "), Style::new().fg(TX)),
+                    Span::styled(parent, Style::new().fg(TX3)),
+                ]);
+                if top + i == sel { line.style(Style::new().bg(UI)) } else { line }
+            })
+            .collect(),
+    };
+    f.render_widget(Paragraph::new(lines), list);
+    draw_cat(f, sleepy_cat(millis()), " not a git repo", right);
+    let mut left = Vec::new();
+    if picker.typing || !picker.filter.is_empty() {
+        left = vec![Span::styled(" /", Style::new().fg(CYAN)), Span::styled(picker.filter.clone(), Style::new().fg(TX))];
+        if picker.typing {
+            left.push(Span::styled("▏", Style::new().fg(CYAN)));
+        }
+        left.push(Span::raw("  "));
+    }
+    let hints: &[(&str, &str)] = match (picker.typing, picker.filter.is_empty()) {
+        (true, _) => &[("enter", "open"), ("esc", "cancel")],
+        (false, true) => &[("enter", "open"), ("/", "filter"), ("q", "quit")],
+        (false, false) => &[("enter", "open"), ("/", "new filter"), ("esc", "clear"), ("q", "quit")],
+    };
+    let home = std::env::var("HOME").unwrap_or_default();
+    let root = picker.root.to_string_lossy();
+    let root = match root.strip_prefix(&home) {
+        Some(rest) if !home.is_empty() => format!("~{rest}"),
+        _ => root.into_owned(),
+    };
+    let right = Line::styled(format!(" {root} "), Style::new().fg(TX2));
+    let mut keys = Vec::new();
+    draw_bar(f, status, left, hints, right, &mut keys);
+    (picker.top, picker.list, picker.keys) = (top, list, keys);
 }
 
 fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
@@ -808,12 +886,16 @@ fn track_text(track: Option<(usize, usize)>) -> String {
 }
 
 fn draw_clean(f: &mut Frame, app: &App, area: Rect) {
-    let mut lines = match app.cat.as_ref().and_then(|c| c.milk) {
+    let lines = match app.cat.as_ref().and_then(|c| c.milk) {
         Some(start) => milk_cat(start.elapsed().as_millis()),
         None => sleepy_cat(millis()),
     };
+    draw_cat(f, lines, " all clean", area);
+}
+
+fn draw_cat(f: &mut Frame, mut lines: Vec<Line<'static>>, text: &'static str, area: Rect) {
     lines.push(Line::default());
-    lines.push(Line::styled(" all clean", Style::new().fg(TX2)));
+    lines.push(Line::styled(text, Style::new().fg(TX2)));
     let width = 16;
     let height = lines.len() as u16;
     let x = area.x + area.width.saturating_sub(width) / 2;

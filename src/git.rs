@@ -98,6 +98,10 @@ pub struct Repo {
 }
 
 impl Repo {
+    pub fn found() -> bool {
+        std::env::current_dir().is_ok_and(|dir| gix::discover::upwards(&dir).is_ok())
+    }
+
     pub fn discover() -> Result<Self> {
         let repo = gix::discover(std::env::current_dir()?).context("not a git repository")?;
         let index = load_index(&repo)?;
