@@ -9,6 +9,7 @@ use crate::graph::Graph;
 use crate::git::{Branch, Change, Commit, Content, Kind, Push, Repo, Shortstat, Sync};
 use crate::highlight::{self, Lang};
 use crate::popup::{Action, Item, Outcome, Popup};
+use crate::edit::{Edit, Event};
 use crate::search::Search;
 use crate::tree::{Nav, TreeView};
 
@@ -726,34 +727,18 @@ impl App {
 
     fn search_key(&mut self, key: KeyEvent) {
         let Some(search) = self.search.as_mut() else { return };
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        match key.code {
-            KeyCode::Esc => self.search = None,
-            KeyCode::Char('c') if ctrl => self.search = None,
-            KeyCode::Char('j' | 'm') if ctrl => return self.search_key(KeyEvent::from(KeyCode::Enter)),
-            KeyCode::Char(_) if ctrl => return,
-            KeyCode::Enter => {
-                search.typing = false;
-                if search.term.is_empty() {
-                    self.search = None;
-                }
-            }
-            KeyCode::Backspace if search.term.is_empty() => self.search = None,
-            KeyCode::Backspace => {
-                search.term.pop();
-                search.start(&self.all_changes);
-            }
-            KeyCode::Char(c) => {
-                search.term.push(c);
-                search.start(&self.all_changes);
-            }
-            _ => return,
+        match search.input.key(key) {
+            Event::Stay => return,
+            Event::Cancel => self.search = None,
+            Event::Submit if search.input.text.is_empty() => self.search = None,
+            Event::Submit => search.typing = false,
+            Event::Changed => search.start(&self.all_changes),
         }
         self.apply_status();
     }
 
     fn next_match(&mut self, forward: bool) {
-        let Some(term) = self.search.as_ref().map(|s| s.term.clone()) else { return };
+        let Some(term) = self.search.as_ref().map(|s| s.input.text.clone()) else { return };
         self.flush();
         let hit = |l: &DiffLine| matches!(l.kind, LineKind::Add | LineKind::Del | LineKind::Context) && !crate::search::find(&l.text, &term).is_empty();
         let at = self.scroll + 3;
@@ -792,7 +777,7 @@ impl App {
             self.error = Some("nothing staged".into());
             return;
         }
-        self.popup = Some(Popup::Input { title: "commit message".into(), text: String::new(), action: Action::Commit });
+        self.popup = Some(Popup::Input { title: "commit message".into(), edit: Edit::new(String::new(), true), action: Action::Commit });
     }
 
     fn unpushed(&mut self, verb: &str) -> Option<&Commit> {
@@ -807,7 +792,7 @@ impl App {
         let Some(commit) = self.unpushed("reword") else { return };
         let body = commit.message.split_once('\n').map_or(String::new(), |(_, rest)| format!("\n{rest}"));
         let (action, text) = (Action::Reword { id: commit.id, body }, commit.subject.clone());
-        self.popup = Some(Popup::Input { title: "reword commit".into(), text, action });
+        self.popup = Some(Popup::Input { title: "reword commit".into(), edit: Edit::new(text, true), action });
     }
 
     fn start_drop(&mut self) {
@@ -863,7 +848,7 @@ impl App {
                 if let Err(e) = result {
                     self.error = Some(e.to_string());
                     if matches!(action, Action::Commit) {
-                        self.popup = Some(Popup::Input { title: "commit message".into(), text, action });
+                        self.popup = Some(Popup::Input { title: "commit message".into(), edit: Edit::new(text, true), action });
                     }
                 }
                 self.refresh();

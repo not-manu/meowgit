@@ -2,6 +2,7 @@ mod app;
 mod avatar;
 mod ci;
 mod diff;
+mod edit;
 mod git;
 mod graph;
 mod highlight;

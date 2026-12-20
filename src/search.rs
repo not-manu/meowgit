@@ -2,11 +2,12 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
+use crate::edit::Edit;
 use crate::diff::{self, DiffLine, LineKind};
 use crate::git::{Change, Content, Repo};
 
 pub struct Search {
-    pub term: String,
+    pub input: Edit,
     pub typing: bool,
     pub hits: Option<HashSet<String>>,
     rx: Option<Receiver<HashSet<String>>>,
@@ -14,7 +15,7 @@ pub struct Search {
 
 impl Search {
     pub fn new() -> Self {
-        Search { term: String::new(), typing: true, hits: None, rx: None }
+        Search { input: Edit::new(String::new(), false), typing: true, hits: None, rx: None }
     }
 
     pub fn pending(&self) -> bool {
@@ -22,13 +23,13 @@ impl Search {
     }
 
     pub fn start(&mut self, changes: &[Change]) {
-        if self.term.is_empty() {
+        if self.input.text.is_empty() {
             self.rx = None;
             self.hits = None;
             return;
         }
         let (tx, rx) = mpsc::channel();
-        let (changes, term) = (changes.to_vec(), self.term.clone());
+        let (changes, term) = (changes.to_vec(), self.input.text.clone());
         std::thread::spawn(move || {
             let _ = tx.send(grep(&changes, &term));
         });

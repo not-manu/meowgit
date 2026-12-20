@@ -9,6 +9,7 @@ use crossterm::event::KeyCode;
 use crate::app::{App, Focus, Hits, MILK, PanelHit, View, ago};
 use crate::ci::{self, State};
 use crate::diff::LineKind;
+use crate::edit::{Edit, Mode};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::git::{Change, Commit, Kind, Sync};
 use crate::picker::Picker;
@@ -563,7 +564,7 @@ fn draw_diff(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
                     Span::styled(sign, Style::new().fg(fg)),
                 ];
                 let found = match (&app.search, app.view) {
-                    (Some(s), View::Status) => crate::search::find(&l.text, &s.term),
+                    (Some(s), View::Status) => crate::search::find(&l.text, &s.input.text),
                     _ => Vec::new(),
                 };
                 spans.extend(code_spans(&l.text, app.line_highlights(l).unwrap_or_default(), l.emph.as_ref(), word_bg, &found));
@@ -610,12 +611,48 @@ fn code_spans<'a>(
         .collect()
 }
 
-fn search_spans(app: &App) -> Vec<Span<'static>> {
-    let Some(s) = &app.search else { return Vec::new() };
-    let mut spans = vec![Span::styled(" /", Style::new().fg(CYAN)), Span::styled(s.term.clone(), Style::new().fg(TX))];
-    if s.typing {
-        spans.push(Span::styled("▏", Style::new().fg(CYAN)));
+fn prompt_spans(edit: &Edit, typing: bool) -> (Vec<Span<'static>>, Option<u16>) {
+    let (text, cursor) = edit_spans(edit, 40, "");
+    let mut spans = vec![Span::styled(" /", Style::new().fg(CYAN))];
+    spans.extend(text);
+    (spans, cursor.filter(|_| typing).map(|x| x + 2))
+}
+
+fn edit_spans(edit: &Edit, width: usize, placeholder: &str) -> (Vec<Span<'static>>, Option<u16>) {
+    let insert = edit.mode == Mode::Insert;
+    let block = Style::new().fg(BLACK).bg(TX);
+    if edit.text.is_empty() {
+        let mut rest = placeholder.chars();
+        return match (insert, rest.next()) {
+            (true, _) | (_, None) => (vec![Span::styled(placeholder.to_string(), Style::new().fg(TX3))], insert.then_some(0)),
+            (false, Some(first)) => (vec![Span::styled(first.to_string(), block), Span::styled(rest.collect::<String>(), Style::new().fg(TX3))], None),
+        };
     }
+    let chars: Vec<char> = edit.text.chars().collect();
+    let skip = (edit.cursor + 1).saturating_sub(width.max(1));
+    let sel = edit.selection().unwrap_or_default();
+    let style = |i: usize| match i {
+        _ if !insert && i == edit.cursor => block,
+        _ if sel.contains(&i) => Style::new().fg(TX).bg(UI_2),
+        _ => Style::new().fg(TX),
+    };
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    for (i, &ch) in chars.iter().enumerate().skip(skip).take(width) {
+        match spans.last_mut() {
+            Some(last) if last.style == style(i) => last.content.to_mut().push(ch),
+            _ => spans.push(Span::styled(ch.to_string(), style(i))),
+        }
+    }
+    if !insert && edit.cursor >= chars.len() {
+        spans.push(Span::styled(" ", block));
+    }
+    let x = chars[skip..edit.cursor.min(chars.len())].iter().map(|c| c.width().unwrap_or(0)).sum::<usize>() as u16;
+    (spans, insert.then_some(x))
+}
+
+fn search_spans(app: &App) -> (Vec<Span<'static>>, Option<u16>) {
+    let Some(s) = &app.search else { return (Vec::new(), None) };
+    let (mut spans, cursor) = prompt_spans(&s.input, s.typing);
     let status = match (s.pending(), &s.hits) {
         (true, _) => format!("  {}", spinner()),
         (_, Some(h)) if h.len() == 1 => "  1 file".into(),
@@ -624,7 +661,7 @@ fn search_spans(app: &App) -> Vec<Span<'static>> {
     };
     spans.push(Span::styled(status, Style::new().fg(TX2)));
     spans.push(Span::raw("  "));
-    spans
+    (spans, cursor)
 }
 
 fn hint_spans(hints: &[(&str, &str)]) -> Vec<Span<'static>> {
@@ -688,15 +725,11 @@ fn draw_popup(f: &mut Frame, popup: &Popup, error: Option<&str>, screen: Rect, h
                 lines.push(if i == *sel { line.style(Style::new().bg(UI_2)) } else { line });
             }
         }
-        Popup::Input { text, action, .. } => {
-            let skip = text.chars().count().saturating_sub(inner);
-            let shown: String = text.chars().skip(skip).collect();
-            cursor = Some((2 + shown.chars().count() as u16, lines.len() as u16));
-            lines.push(match (shown.is_empty(), action) {
-                (true, Action::Commit) => Line::styled("  describe your changes", Style::new().fg(TX3)),
-                (true, _) => Line::styled("  commit message", Style::new().fg(TX3)),
-                _ => Line::styled(format!("  {shown}"), Style::new().fg(TX)),
-            });
+        Popup::Input { edit, action, .. } => {
+            let placeholder = if matches!(action, Action::Commit) { "describe your changes" } else { "commit message" };
+            let (spans, x) = edit_spans(edit, inner, placeholder);
+            cursor = x.map(|x| (2 + x, lines.len() as u16));
+            lines.push(Line::from([vec![Span::raw("  ")], spans].concat()));
         }
     }
     lines.push(Line::raw(""));
@@ -719,7 +752,7 @@ fn draw_popup(f: &mut Frame, popup: &Popup, error: Option<&str>, screen: Rect, h
     let row = |y: u16| Rect { y: body.y + y, height: 1, ..area }.intersection(area);
     hits.keys.extend(rows.into_iter().map(|(y, code)| (row(y), code)));
     let verb = action.map_or("ok", Action::verb);
-    let empty = matches!(popup, Popup::Input { text, .. } if text.trim().is_empty());
+    let empty = matches!(popup, Popup::Input { edit, .. } if edit.text.trim().is_empty());
     let (fill, off) = match action {
         Some(Action::Discard { .. } | Action::Drop { .. }) => (BUTTON_DANGER, BUTTON_DANGER),
         _ => (BUTTON, BUTTON_OFF),
@@ -736,6 +769,20 @@ fn draw_popup(f: &mut Frame, popup: &Popup, error: Option<&str>, screen: Rect, h
     let x = button(format!(" {verb} "), primary, KeyCode::Enter, buttons, right);
     button(" cancel ".into(), Style::new().fg(TX2), KeyCode::Esc, buttons, x.saturating_sub(1));
     button("esc".into(), Style::new().fg(TX3), KeyCode::Esc, 0, right);
+    if let Popup::Input { edit, .. } = popup
+        && edit.modal
+    {
+        let (label, color) = match edit.mode {
+            Mode::Insert => (" INS ", GREEN),
+            Mode::Normal => (" NOR ", BLUE),
+            Mode::Visual => (" VIS ", PURPLE),
+        };
+        let line = Line::from(vec![
+            Span::styled(label, Style::new().fg(BLACK).bg(color).bold()),
+            Span::styled(format!("  {}", edit.pending), Style::new().fg(TX2)),
+        ]);
+        f.render_widget(Paragraph::new(line), Rect { x: area.x + 2, width: 16, ..row(buttons) });
+    }
     hits.popup = Some(area);
     if let Some((x, y)) = cursor {
         f.set_cursor_position((body.x + x, body.y + y));
@@ -746,12 +793,15 @@ fn draw_hints(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
     let track = app.branches.iter().find(|b| b.current).map_or(String::new(), |b| track_text(b.track));
     let pushing = if app.pushing.is_some() { format!(" {} pushing", spinner()) } else { String::new() };
     let right = Line::styled(format!(" {}@{}{track}{pushing} ", app.name, app.branch), Style::new().fg(TX2));
-    let (left, hints) = match (&app.error, &app.job) {
-        (_, Some((job, _))) => (vec![Span::styled(format!(" {} {job} ", spinner()), Style::new().fg(TX2))], Vec::new()),
-        (Some(e), _) => (vec![Span::styled(format!(" {e} "), Style::new().fg(RED))], Vec::new()),
+    let ((left, cursor), hints) = match (&app.error, &app.job) {
+        (_, Some((job, _))) => ((vec![Span::styled(format!(" {} {job} ", spinner()), Style::new().fg(TX2))], None), Vec::new()),
+        (Some(e), _) => ((vec![Span::styled(format!(" {e} "), Style::new().fg(RED))], None), Vec::new()),
         _ => (search_spans(app), hints(app)),
     };
     draw_bar(f, area, left, &hints, right, &mut hits.keys);
+    if let Some(x) = cursor.filter(|_| app.popup.is_none()) {
+        f.set_cursor_position((area.x + 1 + x, area.y));
+    }
 }
 
 fn draw_bar(f: &mut Frame, area: Rect, mut left: Vec<Span>, hints: &[(&str, &str)], right: Line, keys: &mut Vec<(Rect, KeyCode)>) {
@@ -787,7 +837,7 @@ pub fn draw_picker(f: &mut Frame, picker: &mut Picker) {
     let top = if (picker.top..picker.top + height).contains(&sel) { picker.top } else { window(sel, len, height) };
     let lines: Vec<Line> = match shown.is_empty() {
         true if picker.scanning() => Vec::new(),
-        true => vec![Line::styled(if picker.filter.is_empty() { "  no repos in here" } else { "  no matches" }, Style::new().fg(TX3))],
+        true => vec![Line::styled(if picker.filter.text.is_empty() { "  no repos in here" } else { "  no matches" }, Style::new().fg(TX3))],
         false => shown[top..]
             .iter()
             .take(height)
@@ -810,15 +860,12 @@ pub fn draw_picker(f: &mut Frame, picker: &mut Picker) {
     };
     f.render_widget(Paragraph::new(lines), list);
     draw_cat(f, sleepy_cat(millis()), " not a git repo", right);
-    let mut left = Vec::new();
-    if picker.typing || !picker.filter.is_empty() {
-        left = vec![Span::styled(" /", Style::new().fg(CYAN)), Span::styled(picker.filter.clone(), Style::new().fg(TX))];
-        if picker.typing {
-            left.push(Span::styled("▏", Style::new().fg(CYAN)));
-        }
+    let (mut left, mut cursor) = (Vec::new(), None);
+    if picker.typing || !picker.filter.text.is_empty() {
+        (left, cursor) = prompt_spans(&picker.filter, picker.typing);
         left.push(Span::raw("  "));
     }
-    let hints: &[(&str, &str)] = match (picker.typing, picker.filter.is_empty()) {
+    let hints: &[(&str, &str)] = match (picker.typing, picker.filter.text.is_empty()) {
         (true, _) => &[("enter", "open"), ("esc", "cancel")],
         (false, true) => &[("enter", "open"), ("/", "filter"), ("q", "quit")],
         (false, false) => &[("enter", "open"), ("/", "new filter"), ("esc", "clear"), ("q", "quit")],
@@ -832,6 +879,9 @@ pub fn draw_picker(f: &mut Frame, picker: &mut Picker) {
     let right = Line::styled(format!(" {root} "), Style::new().fg(TX2));
     let mut keys = Vec::new();
     draw_bar(f, status, left, hints, right, &mut keys);
+    if let Some(x) = cursor {
+        f.set_cursor_position((status.x + 1 + x, status.y));
+    }
     (picker.top, picker.list, picker.keys) = (top, list, keys);
 }
 

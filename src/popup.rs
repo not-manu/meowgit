@@ -1,5 +1,6 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use crate::edit::{Edit, Event};
 use crate::git::Change;
 
 #[derive(Clone)]
@@ -29,7 +30,7 @@ pub struct Item {
 
 pub enum Popup {
     Menu { title: String, items: Vec<Item>, sel: usize },
-    Input { title: String, text: String, action: Action },
+    Input { title: String, edit: Edit, action: Action },
 }
 
 pub enum Outcome {
@@ -60,29 +61,11 @@ impl Popup {
                 },
                 _ => Outcome::Stay,
             },
-            Popup::Input { text, action, .. } => {
-                match key.code {
-                    KeyCode::Esc => return Outcome::Close,
-                    KeyCode::Char('c') if ctrl => return Outcome::Close,
-                    KeyCode::Char('u') if ctrl => text.clear(),
-                    KeyCode::Char('w') if ctrl => {
-                        let keep = text.trim_end().rfind(' ').map_or(0, |i| i + 1);
-                        text.truncate(keep);
-                    }
-                    KeyCode::Backspace => {
-                        text.pop();
-                    }
-                    KeyCode::Enter | KeyCode::Char('j' | 'm') if key.code == KeyCode::Enter || ctrl => {
-                        if !text.trim().is_empty() {
-                            return Outcome::Run(action.clone(), text.clone());
-                        }
-                    }
-                    KeyCode::Char(_) if ctrl => {}
-                    KeyCode::Char(c) => text.push(c),
-                    _ => {}
-                }
-                Outcome::Stay
-            }
+            Popup::Input { edit, action, .. } => match edit.key(key) {
+                Event::Cancel => Outcome::Close,
+                Event::Submit if !edit.text.trim().is_empty() => Outcome::Run(action.clone(), edit.text.clone()),
+                _ => Outcome::Stay,
+            },
         }
     }
 }

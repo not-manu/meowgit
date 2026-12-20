@@ -5,6 +5,8 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 
+use crate::edit::{Edit, Event};
+
 const SKIP: [&str; 3] = ["Library", "node_modules", "target"];
 const MAX_DEPTH: usize = 5;
 const MAX_DIRS: usize = 20_000;
@@ -12,7 +14,7 @@ const MAX_DIRS: usize = 20_000;
 pub struct Picker {
     pub root: PathBuf,
     pub repos: Vec<String>,
-    pub filter: String,
+    pub filter: Edit,
     pub typing: bool,
     pub sel: usize,
     pub top: usize,
@@ -30,7 +32,7 @@ impl Picker {
         Picker {
             root,
             repos: Vec::new(),
-            filter: String::new(),
+            filter: Edit::new(String::new(), false),
             typing: false,
             sel: 0,
             top: 0,
@@ -57,7 +59,7 @@ impl Picker {
     }
 
     pub fn shown(&self) -> Vec<&str> {
-        let filter = self.filter.to_lowercase();
+        let filter = self.filter.text.to_lowercase();
         let hit = |s: &str| s.to_lowercase().contains(&filter);
         let (mut names, paths): (Vec<&str>, Vec<&str>) = self
             .repos
@@ -73,29 +75,24 @@ impl Picker {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if self.typing {
             return match key.code {
-                KeyCode::Esc => self.set_filter(false, String::new()),
-                KeyCode::Char('c') if ctrl => self.set_filter(false, String::new()),
-                KeyCode::Enter => self.open(),
-                KeyCode::Char('j' | 'm') if ctrl => self.open(),
                 KeyCode::Down => self.step(1),
                 KeyCode::Char('n') if ctrl => self.step(1),
                 KeyCode::Up => self.step(-1),
                 KeyCode::Char('p') if ctrl => self.step(-1),
-                KeyCode::Backspace => {
-                    let mut filter = self.filter.clone();
-                    let typing = filter.pop().is_some();
-                    self.set_filter(typing, filter)
-                }
-                KeyCode::Char(c) if !ctrl => self.set_filter(true, format!("{}{c}", self.filter)),
-                _ => {}
+                _ => match self.filter.key(key) {
+                    Event::Stay => {}
+                    Event::Changed => self.sel = 0,
+                    Event::Submit => self.open(),
+                    Event::Cancel => self.set_filter(false),
+                },
             };
         }
         match key.code {
             KeyCode::Char('q') => self.done = Some(None),
             KeyCode::Char('c') if ctrl => self.done = Some(None),
-            KeyCode::Esc if !self.filter.is_empty() => self.set_filter(false, String::new()),
+            KeyCode::Esc if !self.filter.text.is_empty() => self.set_filter(false),
             KeyCode::Esc => self.done = Some(None),
-            KeyCode::Char('/') => self.set_filter(true, String::new()),
+            KeyCode::Char('/') => self.set_filter(true),
             KeyCode::Char('j') | KeyCode::Down => self.step(1),
             KeyCode::Char('k') | KeyCode::Up => self.step(-1),
             KeyCode::Char('g') | KeyCode::Home => self.sel = 0,
@@ -128,9 +125,9 @@ impl Picker {
         }
     }
 
-    fn set_filter(&mut self, typing: bool, filter: String) {
+    fn set_filter(&mut self, typing: bool) {
         self.typing = typing;
-        self.filter = filter;
+        self.filter = Edit::new(String::new(), false);
         self.sel = 0;
     }
 
