@@ -12,6 +12,7 @@ use crate::diff::LineKind;
 use crate::edit::{Edit, Mode};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::git::{Change, Commit, Kind, Sync};
+use crate::palette::Palette;
 use crate::picker::Picker;
 use crate::popup::{Action, Popup};
 use crate::theme::{self, *};
@@ -48,6 +49,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     if let Some(popup) = &app.popup {
         hits.keys.clear();
         draw_popup(f, popup, app.error.as_deref(), f.area(), &mut hits);
+    } else if let Some(palette) = &app.palette {
+        draw_palette(f, palette, f.area(), &mut hits);
     }
     app.hits = hits;
 }
@@ -707,6 +710,61 @@ fn hint_hits(hints: &[(&str, &str)], mut x: u16, bounds: Rect) -> Vec<(Rect, Key
     hits
 }
 
+fn modal(f: &mut Frame, lines: Vec<Line>, width: u16, screen: Rect) -> (Rect, Rect) {
+    let height = (lines.len() as u16 + 2).min(screen.height);
+    let area = Rect {
+        x: screen.x + screen.width.saturating_sub(width) / 2,
+        y: screen.y + screen.height.saturating_sub(height) / 3,
+        width,
+        height,
+    };
+    f.render_widget(Clear, area);
+    f.render_widget(Paragraph::new("").style(Style::new().bg(UI)), area);
+    let body = Rect { y: area.y + 1, height: area.height.saturating_sub(1), ..area };
+    f.render_widget(Paragraph::new(lines).style(Style::new().bg(UI)), body);
+    (area, body)
+}
+
+fn draw_palette(f: &mut Frame, palette: &Palette, screen: Rect, hits: &mut Hits) {
+    const ROWS: usize = 12;
+    let width = 64.min(screen.width.saturating_sub(4));
+    let inner = width.saturating_sub(4) as usize;
+    let shown = palette.shown();
+    let top = palette.sel.saturating_sub(ROWS - 1);
+    let (input, x) = edit_spans(&palette.input, inner.saturating_sub(2), "type to filter");
+    let mut lines = vec![
+        Line::styled("  commands", Style::new().fg(TX).bold()),
+        Line::raw(""),
+        Line::from([vec![Span::styled("  > ", Style::new().fg(CYAN))], input].concat()),
+        Line::raw(""),
+    ];
+    let first = lines.len() as u16;
+    for (i, c) in shown.iter().enumerate().skip(top).take(ROWS) {
+        let pad = inner.saturating_sub(c.label.width() + c.key.width());
+        let line = Line::from(vec![
+            Span::styled(format!("  {}", c.label), Style::new().fg(TX)),
+            Span::raw(" ".repeat(pad)),
+            Span::styled(c.key, Style::new().fg(CYAN)),
+        ]);
+        lines.push(if i == palette.sel { line.style(Style::new().bg(UI_2)) } else { line });
+    }
+    if shown.is_empty() {
+        lines.push(Line::styled("  no matches", Style::new().fg(TX2)));
+    }
+    lines.push(Line::raw(""));
+    let (area, body) = modal(f, lines, width, screen);
+    let row = |y: u16| Rect { y: body.y + y, height: 1, ..area }.intersection(area);
+    let visible = shown.iter().skip(top).take(ROWS).enumerate();
+    hits.palette = visible.map(|(i, c)| (row(first + i as u16), c.code)).collect();
+    let esc = Rect { x: area.right().saturating_sub(5), width: 3, ..row(0) };
+    f.render_widget(Paragraph::new(Span::styled("esc", Style::new().fg(TX3))), esc);
+    hits.keys = vec![(esc, KeyCode::Esc)];
+    hits.popup = Some(area);
+    if let Some(x) = x {
+        f.set_cursor_position((body.x + 4 + x, body.y + 2));
+    }
+}
+
 fn draw_popup(f: &mut Frame, popup: &Popup, error: Option<&str>, screen: Rect, hits: &mut Hits) {
     let width = 64.min(screen.width.saturating_sub(4));
     let inner = width.saturating_sub(4) as usize;
@@ -741,17 +799,7 @@ fn draw_popup(f: &mut Frame, popup: &Popup, error: Option<&str>, screen: Rect, h
     }
     let buttons = lines.len() as u16;
     lines.push(Line::raw(""));
-    let height = (lines.len() as u16 + 2).min(screen.height);
-    let area = Rect {
-        x: screen.x + screen.width.saturating_sub(width) / 2,
-        y: screen.y + screen.height.saturating_sub(height) / 3,
-        width,
-        height,
-    };
-    f.render_widget(Clear, area);
-    f.render_widget(Paragraph::new("").style(Style::new().bg(UI)), area);
-    let body = Rect { y: area.y + 1, height: area.height.saturating_sub(1), ..area };
-    f.render_widget(Paragraph::new(lines).style(Style::new().bg(UI)), body);
+    let (area, body) = modal(f, lines, width, screen);
     let row = |y: u16| Rect { y: body.y + y, height: 1, ..area }.intersection(area);
     hits.keys.extend(rows.into_iter().map(|(y, code)| (row(y), code)));
     let verb = action.map_or("ok", Action::verb);
@@ -897,14 +945,14 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
     }
 }
 
-fn diff_keys(view: View) -> [(&'static str, &'static str); 4] {
+fn diff_keys(view: View) -> [(&'static str, &'static str); 5] {
     let back = match view {
         View::Status => "1",
         View::Branches => "2",
         View::Log => "3",
         View::Actions => "4",
     };
-    [("j/k", "scroll"), ("ctrl-d/u", "page"), (back, "back to list"), ("q", "quit")]
+    [("j/k", "scroll"), ("ctrl-d/u", "page"), (back, "back to list"), ("?", "commands"), ("q", "quit")]
 }
 
 fn keys(app: &App) -> &'static [(&'static str, &'static str)] {
@@ -919,12 +967,13 @@ fn keys(app: &App) -> &'static [(&'static str, &'static str)] {
             ("P", "push"),
             ("tab", "panel"),
             ("0", "diff"),
+            ("?", "commands"),
             ("q", "quit"),
         ],
-        (View::Branches, _) => &[("space", "checkout"), ("p", "pull"), ("P", "push"), ("tab", "panel"), ("0", "diff"), ("q", "quit")],
-        (View::Log, false) => &[("enter", "files"), ("r", "reword"), ("d", "drop"),("o", "checks on github"), ("p", "pull"), ("P", "push"), ("tab", "panel"), ("0", "diff"), ("q", "quit")],
-        (View::Log, true) => &[("esc", "commits"), ("tab", "panel"), ("0", "diff"), ("q", "quit")],
-        (View::Actions, _) => &[("enter", "jobs"), ("o", "open on github"), ("r", "refresh"), ("tab", "panel"), ("0", "diff"), ("q", "quit")],
+        (View::Branches, _) => &[("space", "checkout"), ("p", "pull"), ("P", "push"), ("tab", "panel"), ("0", "diff"), ("?", "commands"), ("q", "quit")],
+        (View::Log, false) => &[("enter", "files"), ("r", "reword"), ("d", "drop"),("o", "checks on github"), ("p", "pull"), ("P", "push"), ("tab", "panel"), ("0", "diff"), ("?", "commands"), ("q", "quit")],
+        (View::Log, true) => &[("esc", "commits"), ("tab", "panel"), ("0", "diff"), ("?", "commands"), ("q", "quit")],
+        (View::Actions, _) => &[("enter", "jobs"), ("o", "open on github"), ("r", "refresh"), ("tab", "panel"), ("0", "diff"), ("?", "commands"), ("q", "quit")],
     }
 }
 

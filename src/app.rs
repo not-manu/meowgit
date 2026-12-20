@@ -10,6 +10,7 @@ use crate::git::{Branch, Change, Commit, Content, Kind, Push, Repo, Shortstat, S
 use crate::highlight::{self, Lang};
 use crate::popup::{Action, Item, Outcome, Popup};
 use crate::edit::{Edit, Event};
+use crate::palette::{self, Command, Palette};
 use crate::search::Search;
 use crate::tree::{Nav, TreeView};
 
@@ -34,6 +35,7 @@ pub struct Hits {
     pub diff: Rect,
     pub keys: Vec<(Rect, KeyCode)>,
     pub popup: Option<Rect>,
+    pub palette: Vec<(Rect, KeyEvent)>,
 }
 
 pub struct PanelHit {
@@ -107,6 +109,7 @@ pub struct App {
     pending_g: bool,
     pub error: Option<String>,
     pub popup: Option<Popup>,
+    pub palette: Option<Palette>,
     pub pushing: Option<String>,
     pub job: Option<(&'static str, std::thread::JoinHandle<anyhow::Result<()>>)>,
     pub quit: bool,
@@ -152,6 +155,7 @@ impl App {
             pending_g: false,
             error: None,
             popup: None,
+            palette: None,
             job: None,
             pushing: None,
             quit: false,
@@ -856,6 +860,68 @@ impl App {
         }
     }
 
+    fn palette_key(&mut self, key: KeyEvent) {
+        let Some(p) = self.palette.as_mut() else { return };
+        match p.key(key) {
+            palette::Outcome::Stay => {}
+            palette::Outcome::Close => self.palette = None,
+            palette::Outcome::Run(key) => {
+                self.palette = None;
+                self.key(key);
+            }
+        }
+    }
+
+    fn commands(&self) -> Vec<Command> {
+        let mut list = Vec::new();
+        let mut add = |key, label, code| list.push(Command { key, label, code: KeyEvent::from(code) });
+        let on_commit = self.view == View::Log && self.log.open.is_none() && self.focus == Focus::List;
+        match self.view {
+            View::Status => {
+                add("c", "commit staged changes", KeyCode::Char('c'));
+                add("space", "stage or unstage", KeyCode::Char(' '));
+                add("a", "stage or unstage all", KeyCode::Char('a'));
+                add("d", "discard changes", KeyCode::Char('d'));
+                add("/", "grep changes", KeyCode::Char('/'));
+            }
+            View::Branches => add("space", "checkout branch", KeyCode::Char(' ')),
+            View::Log if on_commit => {
+                add("enter", "show files", KeyCode::Enter);
+                add("r", "reword commit", KeyCode::Char('r'));
+                add("d", "drop commit", KeyCode::Char('d'));
+                add("o", "open checks on github", KeyCode::Char('o'));
+            }
+            View::Log => add("esc", "back to commits", KeyCode::Esc),
+            View::Actions => {
+                add("enter", "show jobs", KeyCode::Enter);
+                add("o", "open run on github", KeyCode::Char('o'));
+            }
+        }
+        if self.search.is_some() {
+            add("n", "next match", KeyCode::Char('n'));
+            add("N", "previous match", KeyCode::Char('N'));
+            add("esc", "clear search", KeyCode::Esc);
+        }
+        add("p", "pull", KeyCode::Char('p'));
+        add("P", "push", KeyCode::Char('P'));
+        if !on_commit {
+            add("r", "refresh", KeyCode::Char('r'));
+        }
+        for view in self.views() {
+            match view {
+                View::Status => add("1", "go to files", KeyCode::Char('1')),
+                View::Branches => add("2", "go to branches", KeyCode::Char('2')),
+                View::Log => add("3", "go to commits", KeyCode::Char('3')),
+                View::Actions => add("4", "go to actions", KeyCode::Char('4')),
+            }
+        }
+        add("0", "focus diff", KeyCode::Char('0'));
+        add("tab", "next panel", KeyCode::Tab);
+        add("shift-tab", "previous panel", KeyCode::BackTab);
+        add("q", "quit", KeyCode::Char('q'));
+        list
+    }
+
     fn start_job(&mut self, name: &'static str, start: fn(&Repo) -> std::thread::JoinHandle<anyhow::Result<()>>) {
         self.poll_index(true);
         if self.job.is_none() {
@@ -969,6 +1035,17 @@ impl App {
             return self.key(KeyEvent::from(code));
         }
         self.error = None;
+        if self.palette.is_some() {
+            match self.hits.palette.iter().find(|(r, _)| r.contains(at)) {
+                Some(&(_, key)) => {
+                    self.palette = None;
+                    self.key(key);
+                }
+                None if !self.hits.popup.is_some_and(|r| r.contains(at)) => self.palette = None,
+                None => {}
+            }
+            return;
+        }
         if self.popup.is_some() {
             if matches!(self.popup, Some(Popup::Menu { .. })) && !self.hits.popup.is_some_and(|r| r.contains(at)) {
                 self.popup = None;
@@ -998,6 +1075,10 @@ impl App {
     fn wheel(&mut self, at: Position, delta: isize) {
         self.pin = false;
         if self.popup.is_some() {
+            return;
+        }
+        if let Some(p) = &mut self.palette {
+            p.key(KeyEvent::from(if delta > 0 { KeyCode::Down } else { KeyCode::Up }));
             return;
         }
         if self.hits.diff.contains(at) {
@@ -1030,6 +1111,9 @@ impl App {
         if self.popup.is_some() {
             return self.popup_key(key);
         }
+        if self.palette.is_some() {
+            return self.palette_key(key);
+        }
         if self.search.as_ref().is_some_and(|s| s.typing) {
             return self.search_key(key);
         }
@@ -1044,6 +1128,7 @@ impl App {
             KeyCode::Char('e') if ctrl => self.scroll_by(1),
             KeyCode::Char('y') if ctrl => self.scroll_by(-1),
             KeyCode::Char('q') => self.quit = true,
+            KeyCode::Char('?') => self.palette = Some(Palette::new(self.commands())),
             KeyCode::Char('j') | KeyCode::Down => self.move_by(1),
             KeyCode::Char('k') | KeyCode::Up => self.move_by(-1),
             KeyCode::Char('J') => self.scroll_by(1),

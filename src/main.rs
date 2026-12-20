@@ -6,6 +6,7 @@ mod edit;
 mod git;
 mod graph;
 mod highlight;
+mod palette;
 mod picker;
 mod popup;
 mod search;
