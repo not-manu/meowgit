@@ -264,7 +264,8 @@ fn draw_actions(f: &mut Frame, app: &App, cursor: Color, area: Rect, top: usize)
         .enumerate()
         .map(|(i, r)| {
             let time = ago(r.created);
-            let room = width.saturating_sub(4 + r.workflow.width() + 3 + time.len() + 2);
+            let took = format!("{:>6}", ci::duration(r.started, if r.state.active() { 0 } else { r.updated }));
+            let room = width.saturating_sub(4 + r.workflow.width() + 3 + time.len() + 2 + took.len() + 2);
             let mut used = 0;
             let title: String = r.title.chars().take_while(|ch| { used += ch.width().unwrap_or(0); used <= room }).collect();
             let pad = room - title.width();
@@ -277,6 +278,8 @@ fn draw_actions(f: &mut Frame, app: &App, cursor: Color, area: Rect, top: usize)
                 Span::styled(r.workflow.as_str(), Style::new().fg(TX2)),
                 Span::raw(" "),
                 Span::styled(time, Style::new().fg(TX2)),
+                Span::raw("  "),
+                Span::styled(took, Style::new().fg(TX2)),
             ]);
             if top + i == app.ci_sel { line.style(Style::new().bg(cursor)) } else { line }
         })
