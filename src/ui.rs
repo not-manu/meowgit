@@ -485,6 +485,9 @@ fn draw_diff(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
     if app.clean() {
         return draw_clean(f, app, area);
     }
+    if app.grep_empty() {
+        return draw_cat(f, sad_cat(millis()), " no matches", area);
+    }
     let num =|n: Option<u32>| n.map_or("    ".to_string(), |n| format!("{n:>4}"));
     let stats = StatWidths::of(&app.diff);
     let cols = BranchCols::of(app, area.width as usize);
@@ -749,7 +752,10 @@ fn draw_palette(f: &mut Frame, palette: &Palette, screen: Rect, hits: &mut Hits)
         lines.push(if i == palette.sel { line.style(Style::new().bg(UI_2)) } else { line });
     }
     if shown.is_empty() {
-        lines.push(Line::styled("  no matches", Style::new().fg(TX2)));
+        let pad = " ".repeat(inner.saturating_sub(10) / 2);
+        lines.extend(sad_cat(millis()).into_iter().map(|l| Line::from([vec![Span::raw(pad.clone())], l.spans].concat())));
+        lines.push(Line::raw(""));
+        lines.push(Line::styled(format!("{pad} no matches"), Style::new().fg(TX2)));
     }
     lines.push(Line::raw(""));
     let (area, body) = modal(f, lines, width, screen);
@@ -910,7 +916,10 @@ pub fn draw_picker(f: &mut Frame, picker: &mut Picker) {
             .collect(),
     };
     f.render_widget(Paragraph::new(lines), list);
-    draw_cat(f, sleepy_cat(millis()), " not a git repo", right);
+    match shown.is_empty() && !picker.filter.text.is_empty() {
+        true => draw_cat(f, sad_cat(millis()), " no matches", right),
+        false => draw_cat(f, sleepy_cat(millis()), " not a git repo", right),
+    }
     let (mut left, mut cursor) = (Vec::new(), None);
     if picker.typing || !picker.filter.text.is_empty() {
         (left, cursor) = prompt_spans(&picker.filter, picker.typing);
@@ -1024,6 +1033,20 @@ fn sleepy_cat(now: u128) -> Vec<Line<'static>> {
         lines.push(Line::from(spans));
     }
     lines
+}
+
+fn sad_cat(now: u128) -> Vec<Line<'static>> {
+    let rain = if (now / 300).is_multiple_of(2) { "   ' ' '" } else { "    ' ' '" };
+    let cat = Style::new().fg(TX);
+    vec![
+        Line::styled("   .---.", Style::new().fg(TX2)),
+        Line::styled("  (     )", Style::new().fg(TX2)),
+        Line::styled(rain, Style::new().fg(CYAN)),
+        Line::styled(r"  /\_/\", cat),
+        Line::styled(r" ( ;_; )", cat),
+        Line::styled(r" /  ^  \", cat),
+        Line::styled(r"(_/   \_)__", cat),
+    ]
 }
 
 fn milk_cat(elapsed: u128) -> Vec<Line<'static>> {

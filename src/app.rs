@@ -970,6 +970,16 @@ impl App {
         self.view == View::Status && self.status.rows.is_empty() && self.search.is_none()
     }
 
+    pub fn grep_empty(&self) -> bool {
+        self.view == View::Status
+            && self.status.rows.is_empty()
+            && self.search.as_ref().is_some_and(|s| !s.input.text.is_empty() && !s.pending() && s.hits.is_some())
+    }
+
+    pub fn sad(&self) -> bool {
+        self.grep_empty() || self.palette.as_ref().is_some_and(|p| p.shown().is_empty())
+    }
+
     pub fn poll_job(&mut self) {
         if self.search.as_mut().is_some_and(Search::poll) {
             let jumped = self.scroll > 0 && self.search.as_ref().is_some_and(|s| !s.typing);
