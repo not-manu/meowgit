@@ -4,7 +4,6 @@ version = "0.3.8"
 edition = "2024"
 description = "A git TUI in Rust that opens instantly"
 repository = "https://github.com/not-manu/mg"
-homepage = "https://github.com/not-manu/mg"
 
 [dependencies]
 anyhow = "1.0.105"
