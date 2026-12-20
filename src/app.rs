@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
@@ -114,6 +116,9 @@ pub struct App {
     pub job: Option<(&'static str, std::thread::JoinHandle<anyhow::Result<()>>)>,
     pub quit: bool,
     stale: bool,
+    last_move: Option<Instant>,
+    settle: Option<Instant>,
+    sketched: bool,
     pub cat: Option<Cat>,
     pub hits: Hits,
     pub pin: bool,
@@ -160,6 +165,9 @@ impl App {
             pushing: None,
             quit: false,
             stale: false,
+            last_move: None,
+            settle: None,
+            sketched: false,
             cat: None,
             hits: Hits::default(),
             pin: false,
@@ -278,15 +286,32 @@ impl App {
 
     pub fn load_diff(&mut self) {
         self.stale = true;
+        self.sketched = false;
     }
 
     pub fn flush(&mut self) {
+        self.settle = None;
         if std::mem::take(&mut self.stale) {
-            self.reload_diff();
+            self.reload_diff(false);
         }
     }
 
-    fn reload_diff(&mut self) {
+    pub fn settling(&self) -> Option<Duration> {
+        self.settle.filter(|_| self.stale).map(|t| t.saturating_duration_since(Instant::now()))
+    }
+
+    pub fn sync_diff(&mut self) {
+        match self.settling() {
+            Some(left) if !left.is_zero() => {
+                if !std::mem::replace(&mut self.sketched, true) {
+                    self.reload_diff(true);
+                }
+            }
+            _ => self.flush(),
+        }
+    }
+
+    fn reload_diff(&mut self, sketch: bool) {
         self.diff.clear();
         self.hl_files.clear();
         self.highlight.next_generation();
@@ -342,6 +367,9 @@ impl App {
                 header.extend(lines.map(|l| DiffLine::plain(LineKind::Message, format!("  {l}"))));
                 let id = commit.id;
                 self.diff.extend(header);
+                if sketch {
+                    return;
+                }
                 let runs: Vec<u64> = self.ci.for_commit(&id).map(|r| r.id).collect();
                 if !runs.is_empty() {
                     self.diff.push(DiffLine::plain(LineKind::Info, ""));
@@ -428,7 +456,7 @@ impl App {
 
     fn reload_keep(&mut self) {
         let scroll = self.scroll;
-        self.reload_diff();
+        self.reload_diff(false);
         self.scroll = scroll.min(self.diff.len().saturating_sub(1));
     }
 
@@ -535,6 +563,12 @@ impl App {
                 let i = i.min(self.log.commits.len().saturating_sub(1));
                 let changed = self.log.sel != i;
                 self.log.sel = i;
+                if changed {
+                    let now = Instant::now();
+                    let rapid = self.last_move.is_some_and(|t| now - t < SETTLE);
+                    self.last_move = Some(now);
+                    self.settle = rapid.then_some(now + SETTLE);
+                }
                 if !self.log.exhausted && i + 50 >= self.log.commits.len() {
                     self.load_commits(LOG_PAGE);
                 }
@@ -1181,6 +1215,8 @@ impl App {
         }
     }
 }
+
+const SETTLE: Duration = Duration::from_millis(120);
 
 pub const MILK: std::time::Duration = std::time::Duration::from_secs(12);
 
