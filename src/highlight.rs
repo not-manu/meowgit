@@ -2,7 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::time::{Duration, Instant};
 
 use ratatui::style::{Modifier, Style};
 use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
@@ -33,6 +34,24 @@ pub enum Lang {
 }
 
 impl Lang {
+    const ALL: [Lang; 15] = [
+        Lang::Rust,
+        Lang::TypeScript,
+        Lang::Tsx,
+        Lang::JavaScript,
+        Lang::Lua,
+        Lang::Python,
+        Lang::Go,
+        Lang::Json,
+        Lang::Toml,
+        Lang::Yaml,
+        Lang::Markdown,
+        Lang::Bash,
+        Lang::Css,
+        Lang::Html,
+        Lang::Latex,
+    ];
+
     pub fn detect(path: &str) -> Option<Lang> {
         Some(match path.rsplit_once('.')?.1 {
             "rs" => Lang::Rust,
@@ -197,7 +216,22 @@ impl Cache {
         std::thread::spawn(move || {
             let mut highlighter = Highlighter::new();
             let mut configs: HashMap<Lang, Option<HighlightConfiguration>> = HashMap::new();
-            for job in rx {
+            let mut warm = Lang::ALL.into_iter();
+            loop {
+                let job = match rx.try_recv() {
+                    Ok(job) => job,
+                    Err(TryRecvError::Disconnected) => break,
+                    Err(TryRecvError::Empty) => match warm.next() {
+                        Some(lang) => {
+                            configs.entry(lang).or_insert_with(|| lang.config());
+                            continue;
+                        }
+                        None => match rx.recv() {
+                            Ok(job) => job,
+                            Err(_) => break,
+                        },
+                    },
+                };
                 if job.generation < current.load(Ordering::Relaxed) {
                     continue;
                 }
@@ -241,13 +275,28 @@ impl Cache {
     }
 
     pub fn drain(&mut self) {
-        while let Ok((key, lines)) = self.results.try_recv() {
-            if self.done.len() >= MAX_CACHED {
-                self.done.clear();
-            }
-            self.pending.remove(&key);
-            self.done.insert(key, lines);
+        while let Ok(result) = self.results.try_recv() {
+            self.store(result);
         }
+    }
+
+    pub fn wait(&mut self, budget: Duration) {
+        let deadline = Instant::now() + budget;
+        while self.is_pending() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.results.recv_timeout(left) {
+                Ok(result) => self.store(result),
+                Err(_) => break,
+            }
+        }
+    }
+
+    fn store(&mut self, (key, lines): (u64, Option<Lines>)) {
+        if self.done.len() >= MAX_CACHED {
+            self.done.clear();
+        }
+        self.pending.remove(&key);
+        self.done.insert(key, lines);
     }
 }
 

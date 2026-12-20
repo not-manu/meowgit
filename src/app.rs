@@ -293,6 +293,7 @@ impl App {
         self.settle = None;
         if std::mem::take(&mut self.stale) {
             self.reload_diff(false);
+            self.highlight.wait(HIGHLIGHT_WAIT);
         }
     }
 
@@ -1216,6 +1217,7 @@ impl App {
     }
 }
 
+const HIGHLIGHT_WAIT: Duration = Duration::from_millis(80);
 const SETTLE: Duration = Duration::from_millis(120);
 
 pub const MILK: std::time::Duration = std::time::Duration::from_secs(12);
