@@ -466,7 +466,7 @@ impl App {
         self.scroll = scroll.min(self.main_len().saturating_sub(1));
     }
 
-    fn request_avatars(&mut self) {
+    pub fn request_avatars(&mut self) {
         let (sel, span) = (self.log.sel, self.page.max(20));
         let end = (sel + span).min(self.log.commits.len());
         for c in &self.log.commits[sel.saturating_sub(span).min(end)..end] {

@@ -113,6 +113,7 @@ fn pick(terminal: &mut DefaultTerminal) -> Result<Option<PathBuf>> {
 
 fn run(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
     let once = once();
+    let mut requested = false;
     while !app.quit {
         app.sync_diff();
         draw(terminal, |f| ui::draw(f, app))?;
@@ -121,6 +122,9 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
         }
         if once {
             break;
+        }
+        if !std::mem::replace(&mut requested, true) {
+            app.request_avatars();
         }
         let background = app.job.is_some() || app.pushing.is_some() || app.stats_pending() || app.clean() || app.sad() || app.github.busy() || app.index_busy() || app.search_pending();
         let busy = app.highlight.is_pending() || app.avatars.is_pending() || background;
@@ -135,7 +139,10 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
             match event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => app.key(key),
                 Event::Mouse(mouse) => app.mouse(mouse),
-                Event::FocusGained => app.refresh(),
+                Event::FocusGained => {
+                    app.avatars.refocus();
+                    app.refresh();
+                }
                 _ => {}
             }
             ready = event::poll(Duration::ZERO)?;
@@ -146,6 +153,7 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
         app.poll_job();
         if std::mem::take(&mut app.github.login) {
             let done = outside(terminal, gh::login)?.is_ok_and(|status| status.success());
+            app.avatars.start_over();
             app.github.retry();
             app.refresh();
             if !done {
@@ -153,5 +161,6 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
             }
         }
     }
+    app.avatars.clear(&mut std::io::stdout())?;
     Ok(())
 }
