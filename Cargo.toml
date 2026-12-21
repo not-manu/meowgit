@@ -1,6 +1,6 @@
 [package]
 name = "meowgit"
-version = "0.3.10"
+version = "0.3.11"
 edition = "2024"
 description = "The fastest Git TUI"
 repository = "https://github.com/not-manu/meowgit"
