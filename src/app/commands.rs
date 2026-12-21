@@ -1,6 +1,6 @@
 use crossterm::event::{KeyCode, KeyEvent};
 
-use super::{App, Focus, View};
+use super::{App, View};
 use crate::config::{self, Setting, Value};
 use crate::palette::{Command, Do, Outcome, Page, Palette};
 
@@ -82,7 +82,7 @@ impl App {
     pub(super) fn commands(&self) -> Vec<Command> {
         let mut list = Vec::new();
         let mut add = |key, label, code| list.push(Command::new(key, label, Do::Key(KeyEvent::from(code))));
-        let on_commit = self.view == View::Log && self.log.open.is_none() && self.focus == Focus::List;
+        let on_commit = self.on_commit();
         match self.view {
             View::Status => {
                 add("c", "commit staged changes", KeyCode::Char('c'));
@@ -98,13 +98,23 @@ impl App {
                 add("d", "drop commit", KeyCode::Char('d'));
                 add("o", "open checks on github", KeyCode::Char('o'));
             }
-            View::Log => add("esc", "back to commits", KeyCode::Esc),
+            View::Log if self.log.open.is_none() && !self.histories.is_empty() => {
+                add("enter", "show files", KeyCode::Enter);
+                add("o", "open checks on github", KeyCode::Char('o'));
+                add("esc", "leave file history", KeyCode::Esc);
+            }
+            View::Log => add("esc", if self.histories.is_empty() { "back to commits" } else { "back to file history" }, KeyCode::Esc),
             View::Github => {}
+        }
+        if self.tree().is_some_and(|t| t.selected().is_some()) {
+            add("H", "file history", KeyCode::Char('H'));
         }
         if self.search.is_some() {
             add("n", "next match", KeyCode::Char('n'));
             add("N", "previous match", KeyCode::Char('N'));
-            add("esc", "clear search", KeyCode::Esc);
+            if self.view == View::Status {
+                add("esc", "clear search", KeyCode::Esc);
+            }
         }
         add("p", "pull", KeyCode::Char('p'));
         add("P", "push", KeyCode::Char('P'));

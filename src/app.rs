@@ -1,5 +1,6 @@
 mod commands;
 mod github;
+mod history;
 mod mouse;
 mod popups;
 mod stage;
@@ -15,7 +16,7 @@ use crate::config::{self, Config};
 use crate::diff::{self, DiffLine, LineKind};
 use crate::format::{ago, bytes, date};
 use crate::graph::Graph;
-use crate::git::{Branch, Change, Commit, Content, Overview, Push, Repo, Shortstat};
+use crate::git::{Branch, Change, Commit, Content, Overview, Push, Repo, Shortstat, SyncSets};
 use crate::github::Github;
 use crate::highlight::{self, Lang};
 use crate::popup::Popup;
@@ -23,6 +24,7 @@ use crate::edit::Event;
 use crate::palette::{Do, Page, Palette};
 use crate::search::Search;
 use crate::tree::{Nav, TreeView};
+use self::history::History;
 
 const MAX_DIFF_LINES: usize = 5000;
 const LOG_PAGE: usize = 200;
@@ -104,6 +106,8 @@ pub struct App {
     index_done: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     index_pending: usize,
     pub log: Log,
+    pub histories: Vec<History>,
+    sync: SyncSets,
     pub search: Option<Search>,
     all_changes: Vec<Change>,
     pub github: Github,
@@ -160,6 +164,8 @@ impl App {
             index_done: None,
             index_pending: 0,
             log: Log::default(),
+            histories: Vec::new(),
+            sync: SyncSets::default(),
             search: None,
             all_changes: Vec::new(),
             tags: Default::default(),
@@ -197,8 +203,11 @@ impl App {
     pub fn refresh(&mut self) {
         self.finish_loading();
         self.refresh_status();
+        self.swap_log();
         let overview = self.repo.overview(self.log.commits.len().max(LOG_PAGE));
         self.set_overview(overview);
+        self.swap_log();
+        self.refresh_history();
         self.load_diff();
     }
 
@@ -247,10 +256,19 @@ impl App {
         self.log.commits.clear();
         self.log.graph.clear();
         self.add_commits(overview.commits, count);
-        if let Some(i) = selected.and_then(|id| self.log.commits.iter().position(|c| c.id == id)) {
+        self.reselect(selected);
+    }
+
+    fn reselect(&mut self, id: Option<gix::ObjectId>) {
+        if let Some(i) = id.and_then(|id| self.log.commits.iter().position(|c| c.id == id)) {
             self.log.sel = i;
+            return;
         }
         self.log.sel = self.log.sel.min(self.log.commits.len().saturating_sub(1));
+        if self.log.open.is_some() {
+            let changes = self.commit_changes();
+            self.log.open.iter_mut().for_each(|tree| tree.set_changes(changes.clone()));
+        }
     }
 
     fn load_commits(&mut self, count: usize) {
@@ -258,9 +276,10 @@ impl App {
         self.add_commits(commits, count);
     }
 
-    fn add_commits(&mut self, commits: anyhow::Result<Vec<Commit>>, count: usize) {
+    fn add_commits(&mut self, commits: anyhow::Result<(Vec<Commit>, SyncSets)>, count: usize) {
         match commits {
-            Ok(commits) => {
+            Ok((commits, sync)) => {
+                self.sync = sync;
                 self.log.exhausted = commits.len() < count;
                 for c in &commits {
                     self.log.graph.push(c.id, &c.parents);
@@ -273,6 +292,10 @@ impl App {
             }
         }
         self.log.loaded = true;
+    }
+
+    fn on_commit(&self) -> bool {
+        self.view == View::Log && self.log.open.is_none() && self.histories.is_empty() && self.focus == Focus::List
     }
 
     pub fn views(&self) -> Vec<View> {
@@ -427,6 +450,7 @@ impl App {
                 }
                 let start = self.diff.len();
                 let changes = self.commit_changes();
+                let changes = self.only_history(changes);
                 let stats = self.push_section(None, changes, Source::Commit, true);
                 let (adds, dels) = stats.iter().fold((0, 0), |(a, d), s| (a + s.1, d + s.2));
                 let width = stats.iter().map(|s| s.0.chars().count()).max().unwrap_or(0);
@@ -626,7 +650,7 @@ impl App {
         let Some(name) = self.branches.get(self.branch_sel).map(|b| b.name.clone()) else { return };
         let skip = self.branch_log.len();
         match self.repo.log(Some(&name), skip, CHUNK) {
-            Ok(commits) => {
+            Ok((commits, _)) => {
                 self.branch_done = commits.len() < CHUNK;
                 for (i, c) in commits.iter().enumerate() {
                     self.branch_graph.push(c.id, &c.parents);
@@ -649,7 +673,9 @@ impl App {
         if self.view == View::Log && self.log.open.is_none() {
             if self.log.selected().is_some() {
                 let changes = self.commit_changes();
-                self.log.open = Some(TreeView::new(changes));
+                let mut tree = TreeView::new(changes);
+                self.select_history_path(&mut tree);
+                self.log.open = Some(tree);
                 self.load_diff();
             }
             return;
@@ -664,14 +690,18 @@ impl App {
     fn back(&mut self) {
         match self.tree_mut().map(|t| t.expand(false)) {
             Some(Nav::Moved) => self.load_diff(),
-            Some(Nav::AtRoot) => self.close(),
+            Some(Nav::AtRoot) | None => self.close(),
             _ => {}
         }
     }
 
     fn close(&mut self) {
-        if self.view == View::Log && self.log.open.take().is_some() {
-            self.load_diff();
+        if self.view != View::Log {
+            return;
+        }
+        match self.log.open.take() {
+            Some(_) => self.load_diff(),
+            None => self.close_history(),
         }
     }
 
@@ -730,7 +760,7 @@ impl App {
         match view {
             View::Status => self.index_busy() || self.search_pending(),
             View::Branches => self.stats_pending(),
-            View::Log => false,
+            View::Log => self.walking(),
             View::Github => self.github.fetching(),
         }
     }
@@ -812,6 +842,7 @@ impl App {
             }
         }
         self.poll_index(false);
+        self.poll_history();
         self.tick_cat();
         if self.github.poll() {
             self.rendered.clear();
@@ -863,7 +894,7 @@ impl App {
         if self.search.as_ref().is_some_and(|s| s.typing) {
             return self.search_key(key);
         }
-        let on_commit = self.view == View::Log && self.log.open.is_none() && self.focus == Focus::List;
+        let on_commit = self.on_commit();
         match key.code {
             KeyCode::Char('c') if ctrl => self.quit = true,
             _ if !ctrl && self.view == View::Github && self.github_key(key) => {}
@@ -890,6 +921,7 @@ impl App {
             KeyCode::Char('3') => self.switch(View::Log),
             KeyCode::Char('4') => self.switch(View::Github),
             KeyCode::Char('o') => self.open_run(),
+            KeyCode::Char('H') => self.open_history(),
             KeyCode::Tab => self.cycle(true),
             KeyCode::BackTab => self.cycle(false),
             KeyCode::Char('h') | KeyCode::Left | KeyCode::Esc if self.focus == Focus::Diff => self.focus = Focus::List,

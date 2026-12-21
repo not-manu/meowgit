@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::ops::ControlFlow;
 use std::path::PathBuf;
@@ -96,14 +96,30 @@ pub enum Sync {
     Merged,
 }
 
+#[derive(Default)]
+pub struct SyncSets {
+    unmerged: Option<HashSet<gix::ObjectId>>,
+    unpushed: Option<HashSet<gix::ObjectId>>,
+}
+
+impl SyncSets {
+    pub fn of(&self, id: &gix::ObjectId) -> Sync {
+        match (&self.unmerged, &self.unpushed) {
+            (Some(unmerged), _) if !unmerged.contains(id) => Sync::Merged,
+            (_, Some(unpushed)) if !unpushed.contains(id) => Sync::Pushed,
+            _ => Sync::Unpushed,
+        }
+    }
+}
+
 pub struct Overview {
     pub tags: std::collections::HashMap<gix::ObjectId, Vec<String>>,
     pub branches: Result<Vec<Branch>>,
-    pub commits: Result<Vec<Commit>>,
+    pub commits: Result<(Vec<Commit>, SyncSets)>,
 }
 
 pub struct Repo {
-    repo: gix::Repository,
+    pub repo: gix::Repository,
     index: gix::worktree::Index,
 }
 
@@ -139,7 +155,7 @@ impl Repo {
         });
     }
 
-    fn spawn<T: Send + 'static>(&self, work: impl FnOnce(Repo) -> T + Send + 'static) -> std::thread::JoinHandle<T> {
+    pub fn spawn<T: Send + 'static>(&self, work: impl FnOnce(Repo) -> T + Send + 'static) -> std::thread::JoinHandle<T> {
         let shared = self.repo.clone().into_sync();
         std::thread::spawn(move || {
             let repo = shared.to_thread_local();
@@ -356,7 +372,7 @@ echo $? > \"$1/exit.tmp\" && mv \"$1/exit.tmp\" \"$1/exit\"
         Some(self.repo.find_reference(upstream.as_ref()).ok()?.into_fully_peeled_id().ok()?.detach())
     }
 
-    fn only_in(&self, tip: gix::ObjectId, hidden: &[gix::ObjectId]) -> std::collections::HashSet<gix::ObjectId> {
+    fn only_in(&self, tip: gix::ObjectId, hidden: &[gix::ObjectId]) -> HashSet<gix::ObjectId> {
         self.repo
             .rev_walk([tip])
             .with_hidden(hidden.iter().copied())
@@ -511,7 +527,7 @@ echo $? > \"$1/exit.tmp\" && mv \"$1/exit.tmp\" \"$1/exit\"
         self.git(&["switch", "--quiet", branch])
     }
 
-    pub fn log(&self, branch: Option<&str>, skip: usize, limit: usize) -> Result<Vec<Commit>> {
+    pub fn log(&self, branch: Option<&str>, skip: usize, limit: usize) -> Result<(Vec<Commit>, SyncSets)> {
         use gix::revision::walk::Sorting;
         let (current, head) = match branch {
             Some(name) => {
@@ -520,7 +536,7 @@ echo $? > \"$1/exit.tmp\" && mv \"$1/exit.tmp\" \"$1/exit\"
             }
             None => match self.repo.head_id() {
                 Ok(id) => (self.repo.head_name().ok().flatten(), id.detach()),
-                Err(_) => return Ok(Vec::new()),
+                Err(_) => return Ok(Default::default()),
             },
         };
         let walk = self.repo.rev_walk([head]).sorting(Sorting::ByCommitTime(Default::default())).all()?;
@@ -530,36 +546,40 @@ echo $? > \"$1/exit.tmp\" && mv \"$1/exit.tmp\" \"$1/exit\"
             .filter(|name| current.as_ref().is_none_or(|c| c.as_bstr() != *name))
             .filter_map(|name| self.repo.find_reference(name).ok()?.into_fully_peeled_id().ok().map(|id| id.detach()))
             .collect();
-        let unmerged = (!mains.is_empty()).then(|| self.only_in(head, &mains));
-        let unpushed = upstream.map(|u| self.only_in(head, &[u]));
+        let sync = SyncSets { unmerged: (!mains.is_empty()).then(|| self.only_in(head, &mains)), unpushed: upstream.map(|u| self.only_in(head, &[u])) };
         let mut out = Vec::new();
         for info in walk.skip(skip).take(limit) {
-            let commit = info?.object()?;
-            let message = commit.message_raw_sloppy().to_str_lossy().trim_end().to_string();
-            let author = commit.author()?;
-            out.push(Commit {
-                id: commit.id,
-                short: commit.id.to_hex_with_len(7).to_string(),
-                subject: message.lines().next().unwrap_or_default().to_string(),
-                author: author.name.to_str_lossy().into_owned(),
-                email: author.email.to_str_lossy().into_owned(),
-                parents: commit.parent_ids().map(|p| p.detach()).collect(),
-                time: author.time()?.seconds,
-                offset: author.time()?.offset,
-                sync: match (&unmerged, &unpushed) {
-                    (Some(unmerged), _) if !unmerged.contains(&commit.id) => Sync::Merged,
-                    (_, Some(unpushed)) if !unpushed.contains(&commit.id) => Sync::Pushed,
-                    _ => Sync::Unpushed,
-                },
-                message,
-            });
+            let commit = self.describe(info?.id)?;
+            out.push(Commit { sync: sync.of(&commit.id), ..commit });
         }
-        Ok(out)
+        Ok((out, sync))
+    }
+
+    pub fn describe(&self, id: gix::ObjectId) -> Result<Commit> {
+        let commit = self.repo.find_commit(id)?;
+        let message = commit.message_raw_sloppy().to_str_lossy().trim_end().to_string();
+        let author = commit.author()?;
+        Ok(Commit {
+            id,
+            short: id.to_hex_with_len(7).to_string(),
+            subject: message.lines().next().unwrap_or_default().to_string(),
+            author: author.name.to_str_lossy().into_owned(),
+            email: author.email.to_str_lossy().into_owned(),
+            parents: commit.parent_ids().map(|p| p.detach()).collect(),
+            time: author.time()?.seconds,
+            offset: author.time()?.offset,
+            sync: Sync::Unpushed,
+            message,
+        })
+    }
+
+    pub fn shallow(&self) -> Vec<gix::ObjectId> {
+        self.repo.shallow_commits().ok().flatten().map_or(Vec::new(), |ids| ids.iter().copied().collect())
     }
 
     fn commit_trees(&self, id: gix::ObjectId) -> Result<(Option<gix::Tree<'_>>, gix::Tree<'_>)> {
         let commit = self.repo.find_commit(id)?;
-        let parent = match commit.parent_ids().next() {
+        let parent = match commit.parent_ids().next().filter(|_| !self.shallow().contains(&id)) {
             Some(parent) => Some(parent.object()?.into_commit().tree()?),
             None => None,
         };
@@ -580,10 +600,14 @@ echo $? > \"$1/exit.tmp\" && mv \"$1/exit.tmp\" \"$1/exit\"
     }
 
     pub fn commit_changes(&self, id: gix::ObjectId) -> Result<Vec<Change>> {
-        use gix::object::tree::diff::ChangeDetached as C;
         let (parent, tree) = self.commit_trees(id)?;
+        self.tree_changes(parent.as_ref(), &tree, None)
+    }
+
+    pub fn tree_changes(&self, old: Option<&gix::Tree>, new: &gix::Tree, options: Option<gix::diff::Options>) -> Result<Vec<Change>> {
+        use gix::object::tree::diff::ChangeDetached as C;
         let mut out: Vec<Change> = Vec::new();
-        for change in self.repo.diff_tree_to_tree(parent.as_ref(), &tree, None)? {
+        for change in self.repo.diff_tree_to_tree(old, new, options)? {
             let (path, kind, from, old, new, mode) = match change {
                 C::Addition { location, id, entry_mode, .. } => (location, Kind::Added, None, None, Some(id), entry_mode),
                 C::Deletion { location, id, entry_mode, .. } => (location, Kind::Deleted, None, Some(id), None, entry_mode),
@@ -746,16 +770,16 @@ fn git_error(stderr: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
-    struct Fixture {
-        dir: PathBuf,
-        repo: Repo,
+    pub struct Fixture {
+        pub dir: PathBuf,
+        pub repo: Repo,
     }
 
     impl Fixture {
-        fn new(name: &str) -> Self {
+        pub fn new(name: &str) -> Self {
             let dir = std::env::temp_dir().join(format!("mg-test-{}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
@@ -767,17 +791,17 @@ mod tests {
             Fixture { dir, repo: Repo { index: empty_index(&repo), repo } }
         }
 
-        fn write(&self, path: &str, text: &str) {
+        pub fn write(&self, path: &str, text: &str) {
             let path = self.dir.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         }
 
-        fn git(&self, args: &[&str]) {
+        pub fn git(&self, args: &[&str]) {
             run_git(&self.dir, args).unwrap();
         }
 
-        fn commit(&self, files: &[(&str, &str)]) -> gix::ObjectId {
+        pub fn commit(&self, files: &[(&str, &str)]) -> gix::ObjectId {
             for (path, text) in files {
                 self.write(path, text);
             }

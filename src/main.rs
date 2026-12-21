@@ -10,6 +10,7 @@ mod git;
 mod github;
 mod graph;
 mod highlight;
+mod history;
 mod palette;
 mod picker;
 mod popup;
@@ -127,7 +128,7 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
             app.request_avatars();
         }
         let background = app.job.is_some() || app.pushing.is_some() || app.stats_pending() || app.clean() || app.sad() || app.github.busy() || app.index_busy() || app.search_pending();
-        let busy = app.highlight.is_pending() || app.avatars.is_pending() || background;
+        let busy = app.highlight.is_pending() || app.avatars.is_pending() || app.walking() || background;
         let wait = Duration::from_millis(if background { 80 } else { 10 });
         let wait = match app.settling() {
             Some(left) if busy => wait.min(left),

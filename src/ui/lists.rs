@@ -145,17 +145,19 @@ pub(super) fn track_text(track: Option<(usize, usize)>) -> String {
 pub(super) fn draw_commits(f: &mut Frame, app: &App, cursor: Color, area: Rect, top: usize) {
     let commits = &app.log.commits;
     if commits.is_empty() {
-        f.render_widget(Paragraph::new(Line::styled("  no commits", Style::new().fg(TX2))), area);
+        f.render_widget(Paragraph::new(Line::styled(if app.walking() { "" } else { "  no commits" }, Style::new().fg(TX2))), area);
         return;
     }
     let height = area.height as usize;
     let width = area.width as usize;
+    let dots = ['▪', '■'].map(|dot| vec![(dot, 0), (' ', 0)]);
     let lines: Vec<Line> = commits[top..]
         .iter()
         .take(height)
         .enumerate()
         .map(|(i, c)| {
-            let line = commit_line(app, c, app.log.graph.rows.get(top + i), width);
+            let dot = &dots[(c.parents.len() > 1) as usize];
+            let line = commit_line(app, c, app.log.graph.rows.get(top + i).or(Some(dot)), width);
             if top + i == app.log.sel { line.style(Style::new().bg(cursor)) } else { line }
         })
         .collect();

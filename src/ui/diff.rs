@@ -18,7 +18,7 @@ pub(super) fn title(app: &App) -> String {
     let path = app.tree().and_then(|t| t.selected()).map(|r| r.path.as_str()).unwrap_or_default();
     match (app.view, app.log.selected()) {
         (View::Log, Some(commit)) if app.log.open.is_some() => format!("{}  {path}", commit.short),
-        (View::Log, _) => String::new(),
+        (View::Log, _) => app.row_path().unwrap_or_default().to_string(),
         _ => path.to_string(),
     }
 }

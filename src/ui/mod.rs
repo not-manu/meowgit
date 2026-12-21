@@ -14,6 +14,7 @@ use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
+use unicode_width::UnicodeWidthStr;
 
 use self::bar::draw_hints;
 use self::diff::draw_diff;
@@ -69,7 +70,7 @@ fn draw_panel(f: &mut Frame, app: &App, view: View, area: Rect, hits: &mut Hits)
         View::Branches => ("2", "branches", app.branch_sel, app.branches.len()),
         View::Log => match &app.log.open {
             Some(tree) => ("3", "commit files", tree.sel, tree.rows.len()),
-            None => ("3", "commits", app.log.sel, app.log.commits.len()),
+            None => ("3", if app.histories.is_empty() { "commits" } else { "history" }, app.log.sel, app.log.commits.len()),
         },
         View::Github => ("4", "github", app.github.sel(), app.github.len()),
     };
@@ -83,9 +84,12 @@ fn draw_panel(f: &mut Frame, app: &App, view: View, area: Rect, hits: &mut Hits)
     if view == View::Github {
         title.extend(tab_spans(app, area.x + spans_width(&title) as u16, area.y, hits));
     }
-    if len > 0 {
-        title.push(Span::styled(format!("  {} of {len}", sel + 1), Style::new().fg(TX3)));
+    let count = if len > 0 { format!("  {} of {len}", sel + 1) } else { String::new() };
+    if let Some(history) = app.histories.last().filter(|_| view == View::Log && app.log.open.is_none()) {
+        let room = (area.width as usize).saturating_sub(spans_width(&title) + format!("  {len} of {len}").len().max(12) + 7);
+        title.push(Span::styled(short_path(&history.path, room), Style::new().fg(TX2)));
     }
+    title.push(Span::styled(count, Style::new().fg(TX3)));
     f.render_widget(Paragraph::new(Line::from(title)), Rect { height: 1, ..area });
     if app.loading(view) {
         let dots = Paragraph::new(Line::styled(spinner(), Style::new().fg(TX2))).alignment(Alignment::Right);
@@ -142,6 +146,16 @@ fn panel_title(n: &str, name: &str, focus: Option<bool>) -> [Span<'static>; 2] {
     [Span::styled(format!("{n} "), num), Span::styled(format!("{name} "), label)]
 }
 
+fn short_path(path: &str, room: usize) -> String {
+    let path = if path.is_empty() { "/" } else { path };
+    if path.width() <= room {
+        return path.to_string();
+    }
+    let folders = path.match_indices('/').map(|(i, _)| format!("…{}", &path[i..]));
+    let letters = path.char_indices().map(|(i, _)| format!("…{}", &path[i..]));
+    folders.chain(letters).find(|p| p.width() <= room).unwrap_or_default()
+}
+
 fn button() -> Style {
     Style::new().fg(PAPER).bg(BUTTON).bold()
 }
@@ -165,4 +179,18 @@ fn spinner() -> &'static str {
 
 fn pulse() -> char {
     if (millis() / 360).is_multiple_of(2) { '●' } else { '∙' }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_paths_lose_folders_before_letters() {
+        assert_eq!(short_path("src/app/history.rs", 18), "src/app/history.rs");
+        assert_eq!(short_path("src/app/history.rs", 17), "…/app/history.rs");
+        assert_eq!(short_path("src/app/history.rs", 12), "…/history.rs");
+        assert_eq!(short_path("src/app/history.rs", 8), "…tory.rs");
+        assert_eq!((short_path("", 5), short_path("a/b", 0)), ("/".to_string(), String::new()));
+    }
 }

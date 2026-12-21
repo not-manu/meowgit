@@ -11,6 +11,7 @@ use super::lists::track_text;
 use super::{spans_width, spinner};
 use crate::app::{App, Focus, Hits, View};
 use crate::config::HINTS;
+use crate::search::Search;
 use crate::theme::*;
 
 pub(super) fn draw_hints(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
@@ -41,8 +42,12 @@ pub(super) fn draw_bar(f: &mut Frame, area: Rect, mut left: Vec<Span>, hints: &[
     f.render_widget(Paragraph::new(right).style(Style::new().bg(UI_FAINT)), r);
 }
 
+fn shown_search(app: &App) -> Option<&Search> {
+    app.search.as_ref().filter(|_| app.view != View::Log || app.histories.is_empty())
+}
+
 fn search_spans(app: &App) -> (Vec<Span<'static>>, Option<u16>) {
-    let Some(s) = &app.search else { return (Vec::new(), None) };
+    let Some(s) = shown_search(app) else { return (Vec::new(), None) };
     let (mut spans, cursor) = prompt_spans(&s.input, s.typing);
     let status = match (s.pending(), &s.hits) {
         (true, _) => format!("  {}", spinner()),
@@ -96,7 +101,7 @@ fn hint_hits(hints: &[(&str, &str)], mut x: u16, bounds: Rect) -> Vec<(Rect, Key
 }
 
 fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
-    match &app.search {
+    match shown_search(app) {
         _ if !app.config.on(&HINTS) => Vec::new(),
         Some(s) if s.typing => vec![("enter", "keep"), ("esc", "cancel")],
         Some(_) => vec![("n/N", "next match"), ("/", "new search"), ("esc", "clear")],
@@ -117,12 +122,14 @@ fn diff_keys(view: View) -> [(&'static str, &'static str); 5] {
 
 fn keys(app: &App) -> &'static [(&'static str, &'static str)] {
     match (app.view, app.log.open.is_some()) {
+        (View::Log, false) if !app.histories.is_empty() => &[("enter", "files"), ("o", "checks on github"), ("esc", "back"), ("tab", "panel"), ("0", "diff"), ("?", "commands"), ("q", "quit")],
         (View::Status, _) => &[
             ("space", "stage"),
             ("a", "all"),
             ("c", "commit"),
             ("d", "discard"),
             ("/", "grep"),
+            ("H", "history"),
             ("p", "pull"),
             ("P", "push"),
             ("tab", "panel"),
@@ -132,7 +139,8 @@ fn keys(app: &App) -> &'static [(&'static str, &'static str)] {
         ],
         (View::Branches, _) => &[("space", "checkout"), ("p", "pull"), ("P", "push"), ("tab", "panel"), ("0", "diff"), ("?", "commands"), ("q", "quit")],
         (View::Log, false) => &[("enter", "files"), ("r", "reword"), ("d", "drop"),("o", "checks on github"), ("p", "pull"), ("P", "push"), ("tab", "panel"), ("0", "diff"), ("?", "commands"), ("q", "quit")],
-        (View::Log, true) => &[("esc", "commits"), ("tab", "panel"), ("0", "diff"), ("?", "commands"), ("q", "quit")],
+        (View::Log, true) if !app.histories.is_empty() => &[("esc", "back"), ("H", "history"), ("tab", "panel"), ("0", "diff"), ("?", "commands"), ("q", "quit")],
+        (View::Log, true) => &[("esc", "commits"), ("H", "history"), ("tab", "panel"), ("0", "diff"), ("?", "commands"), ("q", "quit")],
         (View::Github, _) if app.github.blocked().is_some() => &[("enter", "connect"), ("r", "refresh"), ("tab", "panel"), ("?", "commands"), ("q", "quit")],
         (View::Github, _) => &[("enter", "jobs"), ("o", "open on github"), ("r", "refresh"), ("tab", "panel"), ("0", "view"), ("?", "commands"), ("q", "quit")],
     }
