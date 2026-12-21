@@ -268,7 +268,9 @@ impl Cache {
 
     pub fn next_generation(&mut self) {
         let last = self.generation.fetch_add(1, Ordering::Relaxed);
-        self.pending.clear();
+        for key in self.pending.drain() {
+            self.done.remove(&key);
+        }
         if self.done.len() >= MAX_CACHED {
             self.done.retain(|_, (used, _)| *used == last);
         }
@@ -293,6 +295,13 @@ impl Cache {
             let _ = self.jobs.send(Job { key, lang, src: src.to_vec(), generation });
         }
         Some(key)
+    }
+
+    pub fn blend(&mut self, lang: Option<Lang>, src: &[u8], sides: [Option<u64>; 2], origin: &[(usize, usize)]) {
+        let lines: Option<Lines> = origin.iter().map(|&(side, n)| Some(self.get(sides[side]?)?.get(n).cloned().unwrap_or_default())).collect();
+        if let (Some(key), Some(lines)) = (self.request(lang, src), lines) {
+            self.done.entry(key).or_insert((self.generation.load(Ordering::Relaxed), Some(lines)));
+        }
     }
 
     pub fn get(&self, key: u64) -> Option<&Lines> {

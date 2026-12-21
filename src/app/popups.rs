@@ -1,5 +1,6 @@
 use crossterm::event::KeyEvent;
 
+use super::hunks::describe;
 use super::{App, View};
 use crate::edit::Edit;
 use crate::git::{Change, Commit, Sync};
@@ -66,6 +67,15 @@ impl App {
         self.popup = Some(Popup::Menu { title: format!("discard {name}"), items, sel: 0 });
     }
 
+    pub(super) fn start_discard_picked(&mut self) {
+        let Some(patch) = self.picked_patch() else { return };
+        if let Err(e) = self.repo.verify(&patch) {
+            return self.refuse(e);
+        }
+        let (title, label) = describe(&patch);
+        self.popup = Some(Popup::Menu { title, items: vec![Item { key: 'x', label, action: Action::DiscardLines(patch) }], sel: 0 });
+    }
+
     pub(super) fn popup_key(&mut self, key: KeyEvent) {
         let Some(popup) = self.popup.as_mut() else { return };
         match popup.key(key) {
@@ -81,6 +91,7 @@ impl App {
                     Action::Discard { ref files, unstaged_only } => {
                         self.repo.discard(&files.iter().collect::<Vec<_>>(), unstaged_only)
                     }
+                    Action::DiscardLines(ref patch) => return self.discard_picked(patch),
                 };
                 if let Err(e) = result {
                     self.error = Some(e.to_string());

@@ -1,11 +1,12 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::edit::{Edit, Event};
-use crate::git::Change;
+use crate::git::{Change, Patch};
 
 #[derive(Clone)]
 pub enum Action {
     Discard { files: Vec<Change>, unstaged_only: bool },
+    DiscardLines(Patch),
     Commit,
     Reword { id: gix::ObjectId, body: String },
     Drop { id: gix::ObjectId, parent: gix::ObjectId },
@@ -14,7 +15,7 @@ pub enum Action {
 impl Action {
     pub fn verb(&self) -> &'static str {
         match self {
-            Action::Discard { .. } => "discard",
+            Action::Discard { .. } | Action::DiscardLines(_) => "discard",
             Action::Commit => "commit",
             Action::Reword { .. } => "reword",
             Action::Drop { .. } => "drop",

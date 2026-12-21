@@ -114,6 +114,24 @@ impl App {
         let mut add = |key, label, code| list.push(Command::new(key, label, Do::Key(KeyEvent::from(code))));
         let on_commit = self.on_commit();
         match self.view {
+            View::Status if self.selecting() => {
+                add("space", if self.on_staged() { "unstage selected lines" } else { "stage selected lines" }, KeyCode::Char(' '));
+                add("d", "discard selected lines", KeyCode::Char('d'));
+                add("j", "extend selection down", KeyCode::Char('j'));
+                add("k", "extend selection up", KeyCode::Char('k'));
+                add("o", "move the other end of the selection", KeyCode::Char('o'));
+                add("esc", "back to hunks", KeyCode::Esc);
+            }
+            View::Status if self.on_hunks() => {
+                add("space", if self.on_staged() { "unstage hunk" } else { "stage hunk" }, KeyCode::Char(' '));
+                add("v", "select lines", KeyCode::Char('v'));
+                add("d", "discard hunk", KeyCode::Char('d'));
+                add("j", "next hunk", KeyCode::Char('j'));
+                add("k", "previous hunk", KeyCode::Char('k'));
+                add("c", "commit staged changes", KeyCode::Char('c'));
+                add("a", "stage or unstage all", KeyCode::Char('a'));
+                add("/", "grep changes", KeyCode::Char('/'));
+            }
             View::Status => {
                 add("c", "commit staged changes", KeyCode::Char('c'));
                 add("space", "stage or unstage", KeyCode::Char(' '));

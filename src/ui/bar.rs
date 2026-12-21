@@ -21,6 +21,7 @@ pub(super) fn draw_hints(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) 
     let ((left, cursor), hints) = match (&app.error, &app.job) {
         (_, Some((job, _))) => ((vec![Span::styled(format!(" {} {job} ", spinner()), Style::new().fg(TX2))], None), Vec::new()),
         (Some(e), _) => ((vec![Span::styled(format!(" {e} "), Style::new().fg(RED))], None), Vec::new()),
+        _ if app.selecting() => ((vec![Span::styled(" VIS ", Style::new().fg(BLACK).bg(PURPLE).bold()), Span::raw(" ")], None), hints(app)),
         _ => (search_spans(app), hints(app)),
     };
     draw_bar(f, area, left, &hints, right, &mut hits.keys);
@@ -104,9 +105,19 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
     match shown_search(app) {
         _ if !app.config.on(&HINTS) => Vec::new(),
         Some(s) if s.typing => vec![("enter", "keep"), ("esc", "cancel")],
+        _ if app.selecting() => vec![("space", if app.on_staged() { "unstage lines" } else { "stage lines" }), ("d", "discard lines"), ("esc", "back"), ("j/k", "extend"), ("o", "other end")],
+        Some(_) if app.on_hunks() => [&[("n/N", "next match")], hunk_keys(app)].concat(),
         Some(_) => vec![("n/N", "next match"), ("/", "new search"), ("esc", "clear")],
+        None if app.on_hunks() => hunk_keys(app).to_vec(),
         None if app.focus == Focus::Diff => diff_keys(app.view).to_vec(),
         None => keys(app).to_vec(),
+    }
+}
+
+fn hunk_keys(app: &App) -> &'static [(&'static str, &'static str)] {
+    match app.on_staged() {
+        true => &[("space", "unstage hunk"), ("v", "lines"), ("d", "discard"), ("j/k", "hunk"), ("ctrl-d/u", "page"), ("1", "back to list"), ("?", "commands"), ("q", "quit")],
+        false => &[("space", "stage hunk"), ("v", "lines"), ("d", "discard"), ("j/k", "hunk"), ("ctrl-d/u", "page"), ("1", "back to list"), ("?", "commands"), ("q", "quit")],
     }
 }
 

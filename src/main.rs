@@ -186,6 +186,7 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
             }
         }
     }
+    app.finish_index();
     app.avatars.clear(&mut std::io::stdout())?;
     Ok(())
 }

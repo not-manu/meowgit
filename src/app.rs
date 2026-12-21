@@ -1,6 +1,7 @@
 mod commands;
 mod github;
 mod history;
+mod hunks;
 mod mouse;
 mod popups;
 mod stage;
@@ -13,7 +14,7 @@ use ratatui::style::Style;
 
 use crate::avatar::Avatars;
 use crate::config::{self, Config};
-use crate::diff::{self, DiffLine, LineKind};
+use crate::diff::{self, DiffFile, DiffLine, LineKind, Source};
 use crate::format::{ago, bytes, date};
 use crate::graph::Graph;
 use crate::git::{Branch, Change, Commit, Content, Overview, Push, Repo, Shortstat, SyncSets};
@@ -26,6 +27,8 @@ use crate::search::Search;
 use crate::themes::Theme;
 use crate::tree::{Nav, TreeView};
 use self::history::History;
+use self::hunks::{Cursor, Landing, Shown};
+use self::stage::Queue;
 
 const MAX_DIFF_LINES: usize = 5000;
 const LOG_PAGE: usize = 200;
@@ -66,13 +69,6 @@ pub enum Focus {
     Diff,
 }
 
-#[derive(Clone, Copy)]
-enum Source {
-    Staged,
-    Unstaged,
-    Commit,
-}
-
 #[derive(Default)]
 pub struct Log {
     pub commits: Vec<Commit>,
@@ -103,9 +99,7 @@ pub struct App {
     pub branch_done: bool,
     pub branch_stats: std::collections::HashMap<gix::ObjectId, Shortstat>,
     stats_rx: Option<std::sync::mpsc::Receiver<Vec<(gix::ObjectId, Shortstat)>>>,
-    index_tx: Option<std::sync::mpsc::Sender<(bool, Vec<String>)>>,
-    index_done: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
-    index_pending: usize,
+    index: Queue,
     pub log: Log,
     pub histories: Vec<History>,
     sync: SyncSets,
@@ -119,7 +113,11 @@ pub struct App {
     pub diff: Vec<DiffLine>,
     pub highlight: highlight::Cache,
     pub avatars: Avatars,
-    hl_files: Vec<[Option<u64>; 2]>,
+    pub files: Vec<DiffFile>,
+    reuse: std::collections::HashMap<(Source, String), (DiffFile, Vec<DiffLine>)>,
+    shown: Option<String>,
+    landing: Option<Landing>,
+    pub cursor: Cursor,
     rendered: std::collections::HashMap<gix::ObjectId, Rendered>,
     pub scroll: usize,
     pub page: usize,
@@ -162,9 +160,7 @@ impl App {
             branch_done: false,
             branch_stats: Default::default(),
             stats_rx: None,
-            index_tx: None,
-            index_done: None,
-            index_pending: 0,
+            index: Queue::default(),
             log: Log::default(),
             histories: Vec::new(),
             sync: SyncSets::default(),
@@ -175,7 +171,11 @@ impl App {
             diff: Vec::new(),
             highlight: highlight::Cache::new(),
             avatars: Avatars::new(),
-            hl_files: Vec::new(),
+            files: Vec::new(),
+            reuse: Default::default(),
+            shown: None,
+            landing: None,
+            cursor: Cursor::default(),
             rendered: std::collections::HashMap::new(),
             scroll: 0,
             page: 20,
@@ -316,6 +316,7 @@ impl App {
             return;
         }
         self.focus = Focus::List;
+        self.cursor.from = None;
         if self.view != view {
             self.view = view;
             self.load_diff();
@@ -361,9 +362,9 @@ impl App {
     pub fn flush(&mut self) {
         self.settle = None;
         if std::mem::take(&mut self.stale) {
-            let start = Instant::now();
+            let (start, landing) = (Instant::now(), self.landing.is_some());
             self.reload_diff(false);
-            self.highlight.wait(HIGHLIGHT_WAIT);
+            self.highlight.wait(if landing { Duration::ZERO } else { HIGHLIGHT_WAIT });
             self.render_cost = start.elapsed();
         }
     }
@@ -385,15 +386,38 @@ impl App {
 
     fn rendered_commit(&self) -> Option<&Rendered> {
         let commit = self.log.selected().filter(|_| self.view == View::Log && self.log.open.is_none())?;
-        let ready = |hl: &Vec<[Option<u64>; 2]>| hl.iter().flatten().flatten().all(|&k| self.highlight.ready(k));
-        self.rendered.get(&commit.id).filter(|(_, hl)| ready(hl))
+        let ready = |files: &[DiffFile]| files.iter().flat_map(|f| f.colors).flatten().all(|k| self.highlight.ready(k));
+        self.rendered.get(&commit.id).filter(|(_, files)| ready(files))
     }
 
     fn reload_diff(&mut self, sketch: bool) {
-        self.diff.clear();
-        self.hl_files.clear();
-        self.highlight.next_generation();
-        self.scroll = 0;
+        let row = self.status.selected().filter(|_| self.view == View::Status).map(|r| r.path.clone());
+        let mut before = Shown {
+            row: std::mem::replace(&mut self.shown, row),
+            diff: std::mem::take(&mut self.diff),
+            files: std::mem::take(&mut self.files),
+            scroll: std::mem::take(&mut self.scroll),
+            cursor: std::mem::take(&mut self.cursor),
+        };
+        let landing = self.landing.take();
+        match &landing {
+            Some(landing) => self.reuse = before.split(&landing.path),
+            None => self.highlight.next_generation(),
+        }
+        self.build_diff(sketch);
+        self.reuse.clear();
+        if self.view != View::Status {
+            return;
+        }
+        self.first_hunk();
+        match landing {
+            _ if before.row != self.shown => {}
+            Some(landing) => self.land(landing),
+            None => self.keep_place(before),
+        }
+    }
+
+    fn build_diff(&mut self, sketch: bool) {
         self.request_avatars();
         match (self.view, &self.log.open) {
             (View::Status, _) => {
@@ -428,8 +452,8 @@ impl App {
                 self.push_section(None, section, Source::Commit, headers);
             }
             (View::Log, None) => {
-                if let Some((diff, hl)) = self.rendered_commit() {
-                    (self.diff, self.hl_files) = (diff.clone(), hl.clone());
+                if let Some((diff, files)) = self.rendered_commit() {
+                    (self.diff, self.files) = (diff.clone(), files.clone());
                     return;
                 }
                 let Some(commit) = self.log.selected() else { return };
@@ -467,11 +491,14 @@ impl App {
                 block.extend(stats.iter().map(|(label, a, d)| stat(label.clone(), *a, *d, 0)));
                 let files = if stats.len() == 1 { "1 file".to_string() } else { format!("{} files", stats.len()) };
                 block.push(stat(files, adds, dels, usize::MAX));
+                for file in &mut self.files {
+                    file.lines = file.lines.start + block.len()..file.lines.end + block.len();
+                }
                 self.diff.splice(start..start, block);
                 if self.rendered.len() >= 64 {
                     self.rendered.clear();
                 }
-                self.rendered.insert(id, (self.diff.clone(), self.hl_files.clone()));
+                self.rendered.insert(id, (self.diff.clone(), self.files.clone()));
             }
         }
     }
@@ -529,7 +556,15 @@ impl App {
             }
             let header = self.diff.len().checked_sub(1).filter(|_| headers);
             let body = self.diff.len();
+            if let Some((file, lines)) = self.reuse.remove(&(source, change.path.clone())) {
+                let n = self.files.len();
+                self.diff.extend(lines.into_iter().map(|l| DiffLine { file: n, ..l }));
+                self.files.push(DiffFile { lines: body..self.diff.len(), ..file });
+                stats.push(self.count_changes(change, header, body));
+                continue;
+            }
             let path = &change.path;
+            let mut file = DiffFile { path: path.clone(), source, colors: [None, None], lines: body..body + 1 };
             let (old, new) = match source {
                 Source::Staged => self.repo.sides(change, true),
                 Source::Unstaged => self.repo.sides(change, false),
@@ -541,29 +576,34 @@ impl App {
             let (old, new) = (data(old), data(new));
             let skip = if large { Some("large file") } else if diff::is_binary(&old) || diff::is_binary(&new) { Some("binary") } else { None };
             if let Some(what) = skip {
-                self.hl_files.push([None, None]);
+                self.files.push(file);
                 self.diff.push(DiffLine::plain(LineKind::Info, format!("{what}  {}  →  {}", bytes(sizes.0), bytes(sizes.1))));
                 stats.push((change.label(), 0, 0));
                 continue;
             }
             let lang = Lang::detect(path);
-            let keys = [&old, &new].map(|src| self.highlight.request(lang, src));
-            self.hl_files.push(keys);
-            diff::lines(&old, &new, self.hl_files.len() - 1, &mut self.diff);
-            let count = |kind| self.diff[body..].iter().filter(|l| l.kind == kind).count() as u32;
-            let (adds, dels) = (count(LineKind::Add), count(LineKind::Del));
-            if let Some(i) = header {
-                self.diff[i].old = Some(adds);
-                self.diff[i].new = Some(dels);
-            }
-            stats.push((change.label(), adds, dels));
+            file.colors = [&old, &new].map(|src| self.highlight.request(lang, src));
+            diff::lines(&old, &new, self.files.len(), &mut self.diff);
+            file.lines.end = self.diff.len();
+            self.files.push(file);
+            stats.push(self.count_changes(change, header, body));
         }
         stats
     }
 
+    fn count_changes(&mut self, change: &Change, header: Option<usize>, body: usize) -> (String, u32, u32) {
+        let count = |kind| self.diff[body..].iter().filter(|l| l.kind == kind).count() as u32;
+        let (adds, dels) = (count(LineKind::Add), count(LineKind::Del));
+        if let Some(i) = header {
+            self.diff[i].old = Some(adds);
+            self.diff[i].new = Some(dels);
+        }
+        (change.label(), adds, dels)
+    }
+
     pub fn line_highlights(&self, line: &DiffLine) -> Option<&[(usize, usize, Style)]> {
         let (new, index) = line.source_line()?;
-        let key = self.hl_files.get(line.file)?[new as usize]?;
+        let key = self.files.get(line.file)?.colors[new as usize]?;
         Some(self.highlight.get(key)?.get(index)?.as_slice())
     }
 
@@ -622,6 +662,7 @@ impl App {
     fn move_by(&mut self, delta: isize) {
         match self.focus {
             Focus::List => self.select(self.list_sel().saturating_add_signed(delta)),
+            Focus::Diff if self.selecting() => self.extend(delta),
             Focus::Diff => self.scroll_by(delta),
         }
     }
@@ -632,16 +673,23 @@ impl App {
         if self.scroll + self.page * 2 >= self.diff.len() {
             self.more_branch_log();
         }
+        self.follow();
     }
 
     fn jump(&mut self, end: bool) {
         match self.focus {
             Focus::List => self.select(if end { self.list_len().saturating_sub(1) } else { 0 }),
+            Focus::Diff if self.selecting() => self.extend(if end { isize::MAX } else { isize::MIN }),
             Focus::Diff => {
                 if end {
                     self.more_branch_log();
                 }
                 self.scroll = if end { self.main_len().saturating_sub(self.page) } else { 0 };
+                match (self.view, end) {
+                    (View::Status, true) => self.last_hunk(),
+                    (View::Status, false) => self.first_hunk(),
+                    _ => {}
+                }
             }
         }
     }
@@ -729,7 +777,11 @@ impl App {
         if same && !self.search.as_ref().is_some_and(|s| s.typing) {
             return;
         }
+        let row = self.status.selected().map(|r| r.path.clone());
         self.status.set_changes(changes);
+        if self.view == View::Status && self.status.selected().map(|r| &r.path) != row.as_ref() {
+            self.focus = Focus::List;
+        }
         self.load_diff();
     }
 
@@ -749,7 +801,7 @@ impl App {
         let Some(term) = self.search.as_ref().map(|s| s.input.text.clone()) else { return };
         self.flush();
         let hit = |l: &DiffLine| matches!(l.kind, LineKind::Add | LineKind::Del | LineKind::Context) && !crate::search::find(&l.text, &term).is_empty();
-        let at = self.scroll + 3;
+        let at = if self.view == View::Status { self.cursor.at } else { self.scroll + 3 };
         let found = if forward {
             self.diff.iter().enumerate().skip(at + 1).find(|(_, l)| hit(l)).or_else(|| self.diff.iter().enumerate().find(|(_, l)| hit(l)))
         } else {
@@ -757,6 +809,7 @@ impl App {
         };
         if let Some((i, _)) = found {
             self.scroll = i.saturating_sub(3);
+            self.cursor = Cursor { at: i, from: None };
         }
     }
 
@@ -771,10 +824,6 @@ impl App {
 
     pub fn search_pending(&self) -> bool {
         self.search.as_ref().is_some_and(Search::pending)
-    }
-
-    pub fn index_busy(&self) -> bool {
-        self.index_pending > 0
     }
 
     fn start_job(&mut self, name: &'static str, start: fn(&Repo) -> std::thread::JoinHandle<anyhow::Result<()>>) {
@@ -837,12 +886,13 @@ impl App {
 
     pub fn poll_job(&mut self) {
         if self.search.as_mut().is_some_and(Search::poll) {
-            let jumped = self.scroll > 0 && self.search.as_ref().is_some_and(|s| !s.typing);
+            let before = self.shown.clone().filter(|_| self.scroll > 0 && self.search.as_ref().is_some_and(|s| !s.typing));
             self.apply_status();
-            if jumped {
+            if before.is_some() {
                 self.flush();
-                self.scroll = 0;
-                self.next_match(true);
+                if self.shown != before {
+                    self.next_match(true);
+                }
             }
         }
         self.poll_index(false);
@@ -902,6 +952,7 @@ impl App {
         match key.code {
             KeyCode::Char('c') if ctrl => self.quit = true,
             _ if !ctrl && self.view == View::Github && self.github_key(key) => {}
+            _ if !ctrl && self.on_hunks() && self.hunk_key(key) => {}
             KeyCode::Char('c') => self.start_commit(),
             KeyCode::Char('d') if !ctrl && on_commit => self.start_drop(),
             KeyCode::Char('d') if !ctrl => self.start_discard(),
@@ -957,7 +1008,7 @@ impl App {
     }
 }
 
-type Rendered = (Vec<DiffLine>, Vec<[Option<u64>; 2]>);
+type Rendered = (Vec<DiffLine>, Vec<DiffFile>);
 
 const HIGHLIGHT_WAIT: Duration = Duration::from_millis(80);
 const SLOW_RENDER: Duration = Duration::from_millis(16);

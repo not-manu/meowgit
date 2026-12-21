@@ -1,15 +1,20 @@
-use std::collections::{BTreeMap, HashSet};
+mod stage;
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use gix::bstr::{BStr, ByteSlice};
-use gix::index::entry::{Flags, Mode, Stat};
+use gix::bstr::ByteSlice;
+use gix::index::entry::Mode;
 use gix::objs::tree::EntryKind;
 use gix::status::index_worktree::iter::Summary;
 
 use crate::highlight;
+
+pub use stage::{IndexOp, Patch};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -121,6 +126,8 @@ pub struct Overview {
 pub struct Repo {
     pub repo: gix::Repository,
     index: gix::worktree::Index,
+    held: HashMap<String, stage::Held>,
+    filters: RefCell<Option<stage::Filters>>,
 }
 
 impl Repo {
@@ -136,7 +143,11 @@ impl Repo {
 
     pub fn open() -> Result<Self> {
         let repo = gix::discover(std::env::current_dir()?).context("not a git repository")?;
-        Ok(Self { index: empty_index(&repo), repo })
+        Ok(Self::with(repo))
+    }
+
+    fn with(repo: gix::Repository) -> Self {
+        Self { index: empty_index(&repo), repo, held: HashMap::new(), filters: RefCell::new(None) }
     }
 
     pub fn overview(&self, count: usize) -> Overview {
@@ -159,7 +170,7 @@ impl Repo {
         let shared = self.repo.clone().into_sync();
         std::thread::spawn(move || {
             let repo = shared.to_thread_local();
-            work(Repo { index: empty_index(&repo), repo })
+            work(Repo::with(repo))
         })
     }
 
@@ -196,6 +207,7 @@ impl Repo {
     pub fn status(&mut self, mut found: impl FnMut(&str)) -> Result<Vec<Change>> {
         use gix::status::Item;
         self.index = self.fresh_index()?;
+        self.filters.take();
         let iter = self
             .repo
             .status(gix::progress::Discard)?
@@ -231,55 +243,6 @@ impl Repo {
             }
         }
         Ok(map.into_values().collect())
-    }
-
-    pub fn stage(&mut self, paths: &[&str]) -> Result<()> {
-        let (mut pipeline, _) = self.repo.filter_pipeline(None)?;
-        let mut objects = Vec::with_capacity(paths.len());
-        for path in paths {
-            let obj = pipeline.worktree_file_to_object(path.as_bytes().as_bstr(), &self.index)?;
-            let entry = match obj {
-                Some((id, kind, _)) => {
-                    let md = gix::index::fs::Metadata::from_path_no_follow(&self.workdir().join(path))?;
-                    Some((Stat::from_fs(&md)?, id, mode(kind)))
-                }
-                None => None,
-            };
-            objects.push((*path, entry));
-        }
-        drop(pipeline);
-        self.replace(objects)
-    }
-
-    pub fn unstage(&mut self, paths: &[&str]) -> Result<()> {
-        let tree = self.repo.head_tree().ok();
-        let mut objects = Vec::with_capacity(paths.len());
-        for path in paths {
-            let entry = match &tree {
-                Some(tree) => tree
-                    .lookup_entry_by_path(path)?
-                    .map(|e| (Stat::default(), e.object_id(), mode(e.mode().kind()))),
-                None => None,
-            };
-            objects.push((*path, entry));
-        }
-        drop(tree);
-        self.replace(objects)
-    }
-
-    fn replace(&mut self, objects: Vec<(&str, Option<(Stat, gix::ObjectId, Mode)>)>) -> Result<()> {
-        let mut index = self.fresh_index()?.into_owned_or_cloned();
-        let targets: Vec<&BStr> = objects.iter().map(|(p, _)| p.as_bytes().as_bstr()).collect();
-        index.remove_entries(|_, path, _| targets.contains(&path));
-        for (path, entry) in &objects {
-            if let Some((stat, id, mode)) = entry {
-                index.dangerously_push_entry(*stat, *id, Flags::empty(), *mode, path.as_bytes().as_bstr());
-            }
-        }
-        index.sort_entries();
-        index.write(Default::default(), Default::default())?;
-        self.index = gix::worktree::Index::new(index.into());
-        Ok(())
     }
 
     fn git(&self, args: &[&str]) -> Result<()> {
@@ -643,48 +606,12 @@ echo $? > \"$1/exit.tmp\" && mv \"$1/exit.tmp\" \"$1/exit\"
             Err(_) => Content::Missing,
         }
     }
-
-    pub fn head_blob(&self, path: &str) -> Content {
-        let id = self.repo.head_tree().ok().and_then(|t| t.lookup_entry_by_path(path).ok().flatten()).map(|e| e.object_id());
-        self.blob(id)
-    }
-
-    pub fn index_blob(&self, path: &str) -> Content {
-        self.blob(self.index.entry_by_path(path.as_bytes().as_bstr()).map(|e| e.id))
-    }
-
-    pub fn sides(&self, change: &Change, staged: bool) -> (Content, Content) {
-        let path = change.path.as_str();
-        if staged {
-            (self.head_blob(change.from.as_deref().unwrap_or(path)), self.index_blob(path))
-        } else {
-            (self.index_blob(path), self.worktree_blob(path))
-        }
-    }
-
-    pub fn worktree_blob(&self, path: &str) -> Content {
-        self.worktree_data(path).map_or(Content::Missing, |d| d)
-    }
-
-    fn worktree_data(&self, path: &str) -> Option<Content> {
-        let full = self.workdir().join(path);
-        let md = std::fs::symlink_metadata(&full).ok()?;
-        if md.is_symlink() {
-            return Some(Content::Data(std::fs::read_link(&full).ok()?.to_string_lossy().into_owned().into_bytes()));
-        }
-        if !md.is_file() {
-            return None;
-        }
-        if md.len() > MAX_BLOB {
-            return Some(Content::Large(md.len()));
-        }
-        std::fs::read(&full).ok().map(Content::Data)
-    }
 }
 
 const MAX_BLOB: u64 = 1 << 20;
 const MAX_WARM_FILES: usize = 100;
 
+#[derive(PartialEq)]
 pub enum Content {
     Missing,
     Data(Vec<u8>),
@@ -788,7 +715,7 @@ pub mod tests {
                 run_git(&dir, &["config", key, value]).unwrap();
             }
             let repo = gix::open(&dir).unwrap();
-            Fixture { dir, repo: Repo { index: empty_index(&repo), repo } }
+            Fixture { dir, repo: Repo::with(repo) }
         }
 
         pub fn write(&self, path: &str, text: &str) {
@@ -814,8 +741,8 @@ pub mod tests {
             self.repo.status(|_| ()).unwrap().into_iter().map(|c| (c.path, c.staged, c.unstaged)).collect()
         }
 
-        fn staged_text(&self, path: &str) -> String {
-            match self.repo.index_blob(path) {
+        pub(super) fn staged_text(&self, path: &str) -> String {
+            match self.repo.index_side(path).content {
                 Content::Data(data) => String::from_utf8(data).unwrap(),
                 _ => panic!("{path} is not in the index"),
             }

@@ -1,6 +1,6 @@
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
-use imara_diff::{Algorithm, Diff, InternedInput, sources::byte_lines};
+use imara_diff::{Algorithm, Diff, Hunk, InternedInput, sources::byte_lines};
 
 const CONTEXT: u32 = 3;
 
@@ -22,7 +22,32 @@ pub enum LineKind {
     Info,
 }
 
+impl LineKind {
+    pub fn is_change(self) -> bool {
+        matches!(self, LineKind::Add | LineKind::Del)
+    }
+
+    pub fn is_code(self) -> bool {
+        self.is_change() || self == LineKind::Context
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Source {
+    Staged,
+    Unstaged,
+    Commit,
+}
+
 #[derive(Clone)]
+pub struct DiffFile {
+    pub path: String,
+    pub source: Source,
+    pub colors: [Option<u64>; 2],
+    pub lines: Range<usize>,
+}
+
+#[derive(Clone, PartialEq)]
 pub struct DiffLine {
     pub kind: LineKind,
     pub file: usize,
@@ -30,11 +55,12 @@ pub struct DiffLine {
     pub new: Option<u32>,
     pub text: String,
     pub emph: Option<Range<usize>>,
+    pub unended: bool,
 }
 
 impl DiffLine {
     pub fn plain(kind: LineKind, text: impl Into<String>) -> Self {
-        Self { kind, file: 0, old: None, new: None, text: text.into(), emph: None }
+        Self { kind, file: 0, old: None, new: None, text: text.into(), emph: None, unended: false }
     }
 
     pub fn source_line(&self) -> Option<(bool, usize)> {
@@ -46,6 +72,115 @@ impl DiffLine {
     }
 }
 
+pub fn hunk_at(lines: &[DiffLine], at: usize) -> Option<Range<usize>> {
+    let start = (0..=at).rev().find(|&i| lines.get(i).is_none_or(|l| !l.kind.is_code()))?;
+    if lines.get(start)?.kind != LineKind::Hunk {
+        return None;
+    }
+    let len = lines[start + 1..].iter().take_while(|l| l.kind.is_code()).count();
+    Some(start..start + 1 + len)
+}
+
+pub fn next_hunk(lines: &[DiffLine], from: usize) -> Option<Range<usize>> {
+    let start = lines.iter().skip(from).position(|l| l.kind == LineKind::Hunk)?;
+    hunk_at(lines, from + start)
+}
+
+pub fn previous_hunk(lines: &[DiffLine], before: usize) -> Option<Range<usize>> {
+    hunk_at(lines, lines[..before].iter().rposition(|l| l.kind == LineKind::Hunk)?)
+}
+
+#[derive(PartialEq, Debug)]
+pub struct Place {
+    pub new: bool,
+    pub lines: RangeInclusive<u32>,
+}
+
+pub fn place(lines: &[DiffLine]) -> Option<Place> {
+    let has = |kind| lines.iter().any(|l| l.kind == kind);
+    let new = has(LineKind::Add) || !has(LineKind::Del);
+    let mut numbers = lines.iter().filter_map(|l| if new { l.new } else { l.old });
+    let first = numbers.next()?;
+    Some(Place { new, lines: first..=numbers.next_back().unwrap_or(first) })
+}
+
+pub struct Mix {
+    pub data: Vec<u8>,
+    pub origin: Vec<(usize, usize)>,
+}
+
+pub fn mix(old: &[u8], new: &[u8], lines: &[DiffLine], chosen: &Range<usize>, forward: bool) -> Mix {
+    let sides = [old, new].map(|data| data.split_inclusive(|&b| b == b'\n').collect::<Vec<_>>());
+    let base = usize::from(!forward);
+    let (mut origin, mut done) = (Vec::new(), 0);
+    for (i, line) in lines.iter().enumerate() {
+        let (side, number) = match line.kind {
+            LineKind::Add => (1, line.new),
+            LineKind::Del => (0, line.old),
+            LineKind::Context => (base, if forward { line.old } else { line.new }),
+            _ => continue,
+        };
+        let index = number.map_or(0, |n| n as usize - 1);
+        if side == base {
+            origin.extend((done..index).map(|n| (base, n)));
+            done = index + 1;
+        }
+        if chosen.contains(&i) == (side != base) || line.kind == LineKind::Context {
+            origin.push((side, index));
+        }
+    }
+    origin.extend((done..sides[base].len()).map(|n| (base, n)));
+    let text = |&(side, n): &(usize, usize)| sides[side][n];
+    let newline: &[u8] = if origin.iter().any(|o| text(o).ends_with(b"\r\n")) { b"\r\n" } else { b"\n" };
+    let mut data = Vec::with_capacity(old.len().max(new.len()));
+    for (i, line) in origin.iter().map(text).enumerate() {
+        data.extend_from_slice(line);
+        if i + 1 < origin.len() && !line.ends_with(b"\n") {
+            data.extend_from_slice(newline);
+        }
+    }
+    Mix { data, origin }
+}
+
+pub fn carry(base: &[u8], edited: &[u8], origin: &[(usize, usize)], onto: &[u8]) -> Option<Vec<u8>> {
+    let split = |data| <[u8]>::split_inclusive(data, |&b| b == b'\n').collect::<Vec<_>>();
+    let (lines, onto_lines) = (split(base), split(onto));
+    let (mut all, mut text, mut done) = (Vec::new(), Vec::new(), 0);
+    for (line, &(side, n)) in split(edited).into_iter().zip(origin) {
+        if side == 0 || lines[n] != line {
+            text.extend(line);
+        } else {
+            all.push((done..n, std::mem::take(&mut text)));
+            done = n + 1;
+        }
+    }
+    all.push((done..lines.len(), text));
+    all.retain(|(range, text)| !range.is_empty() || !text.is_empty());
+    let range = |r: &Range<u32>| r.start as usize..r.end as usize;
+    let others: Vec<_> = compare(base, onto).1.iter().map(|h| (range(&h.before), onto_lines[range(&h.after)].concat())).collect();
+    if all.iter().any(|(a, _)| others.iter().any(|(b, _)| a.start <= b.end && b.start <= a.end)) {
+        return None;
+    }
+    all.extend(others);
+    all.sort_by_key(|(range, _)| range.start);
+    let (mut out, mut done) = (Vec::new(), 0);
+    for (range, text) in all {
+        out.extend(lines[done..range.start].concat());
+        out.extend(text);
+        done = range.end;
+    }
+    out.extend(lines[done..].concat());
+    Some(out)
+}
+
+fn compare<'a>(old: &'a [u8], new: &'a [u8]) -> (InternedInput<&'a [u8]>, Vec<Hunk>) {
+    let input = InternedInput::new(byte_lines(old), byte_lines(new));
+    let mut diff = Diff::compute(Algorithm::Histogram, &input);
+    diff.postprocess_lines(&input);
+    let hunks = diff.hunks().collect();
+    (input, hunks)
+}
+
 pub fn is_binary(data: &[u8]) -> bool {
     data[..data.len().min(8000)].contains(&0)
 }
@@ -55,10 +190,7 @@ pub fn lines(old: &[u8], new: &[u8], file: usize, out: &mut Vec<DiffLine>) {
         out.push(DiffLine::plain(LineKind::Info, "binary file"));
         return;
     }
-    let input = InternedInput::new(byte_lines(old), byte_lines(new));
-    let mut diff = Diff::compute(Algorithm::Histogram, &input);
-    diff.postprocess_lines(&input);
-    let hunks: Vec<_> = diff.hunks().collect();
+    let (input, hunks) = compare(old, new);
     if hunks.is_empty() {
         out.push(DiffLine::plain(LineKind::Info, "no textual changes"));
         return;
@@ -70,6 +202,7 @@ pub fn lines(old: &[u8], new: &[u8], file: usize, out: &mut Vec<DiffLine>) {
         new: new.map(|n| n + 1),
         text: render(input.interner[*token]),
         emph: None,
+        unended: !input.interner[*token].ends_with(b"\n"),
     };
     let before_len = input.before.len() as u32;
     let mut i = 0;
@@ -82,7 +215,7 @@ pub fn lines(old: &[u8], new: &[u8], file: usize, out: &mut Vec<DiffLine>) {
         let start_a = hunks[i].after.start - (hunks[i].before.start - start_b);
         let end_b = (hunks[j].before.end + CONTEXT).min(before_len);
         let header = out.len();
-        out.push(DiffLine::plain(LineKind::Hunk, ""));
+        out.push(DiffLine { file, ..DiffLine::plain(LineKind::Hunk, "") });
         let (mut b, mut a) = (start_b, start_a);
         let context = |out: &mut Vec<DiffLine>, b: &mut u32, a: &mut u32, until: u32| {
             while *b < until {

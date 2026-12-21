@@ -119,7 +119,7 @@ pub(super) fn draw_popup(f: &mut Frame, popup: &Popup, error: Option<&str>, scre
     let verb = action.map_or("ok", Action::verb);
     let empty = matches!(popup, Popup::Input { edit, .. } if edit.text.trim().is_empty());
     let (fill, off) = match action {
-        Some(Action::Discard { .. } | Action::Drop { .. }) => (BUTTON_DANGER, BUTTON_DANGER),
+        Some(Action::Discard { .. } | Action::DiscardLines(_) | Action::Drop { .. }) => (BUTTON_DANGER, BUTTON_DANGER),
         _ => (BUTTON, BUTTON_OFF),
     };
     let primary = if empty { Style::new().fg(TX2).bg(off) } else { super::button().bg(fill) };

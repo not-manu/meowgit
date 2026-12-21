@@ -42,6 +42,10 @@ impl App {
         }
         if self.hits.diff.contains(at) {
             self.focus = Focus::Diff;
+            if self.on_hunks() {
+                self.flush();
+                self.click_line(self.scroll + (at.y - self.hits.diff.y).saturating_sub(1) as usize);
+            }
             return;
         }
         let Some(&PanelHit { view, list, top, .. }) = self.hits.panels.iter().find(|p| p.area.contains(at)) else { return };
