@@ -10,6 +10,7 @@ pub const PANEL: Color = hex(0x161514);
 pub const TX: Color = hex(0xCECDC3);
 pub const TX2: Color = hex(0x878580);
 pub const TX3: Color = hex(0x575653);
+pub const TAB: Color = hex(0xB7B5AC);
 pub const CYAN: Color = hex(0x3AA99F);
 pub const PURPLE: Color = hex(0x8B7EC8);
 pub const MAGENTA: Color = hex(0xCE5D97);

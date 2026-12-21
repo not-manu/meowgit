@@ -32,6 +32,10 @@ impl Avatars {
         Avatars { enabled, base, ids: HashMap::new(), unsent: Vec::new(), map: HashMap::new(), pending: HashSet::new(), tried: HashSet::new(), tx, rx }
     }
 
+    pub fn set_enabled(&mut self, on: bool) {
+        let _ = on;
+    }
+
     pub fn request(&mut self, email: &str, sha: String, slug: Option<String>) {
         if !self.enabled || self.map.contains_key(email) || self.tried.contains(&sha) || !self.pending.insert(email.to_string()) {
             return;

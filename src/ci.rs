@@ -1,10 +1,12 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use gix::ObjectId;
+
+use crate::format::ago;
+use crate::gh::{self, Fetch, Trouble};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -73,18 +75,25 @@ pub struct Job {
     pub steps: Vec<Step>,
 }
 
-type Fetch = Receiver<Option<String>>;
+pub struct Row {
+    pub depth: usize,
+    pub step: Step,
+    pub extra: String,
+}
 
 pub struct Ci {
     slug: Option<String>,
     dir: PathBuf,
     pub runs: Vec<Run>,
+    pub loaded: bool,
+    pub trouble: Option<Trouble>,
     by_sha: HashMap<ObjectId, State>,
     runs_rx: Option<Fetch>,
     fetched: Option<Instant>,
     watch: Option<Instant>,
     jobs: HashMap<u64, Vec<Job>>,
     jobs_rx: HashMap<u64, Fetch>,
+    jobs_failed: HashSet<u64>,
     stale: HashSet<u64>,
 }
 
@@ -97,12 +106,15 @@ impl Ci {
             slug,
             dir,
             runs: Vec::new(),
+            loaded: false,
+            trouble: None,
             by_sha: HashMap::new(),
             runs_rx: None,
             fetched: None,
             watch: None,
             jobs: HashMap::new(),
             jobs_rx: HashMap::new(),
+            jobs_failed: HashSet::new(),
             stale: HashSet::new(),
         };
         if ci.slug.is_some()
@@ -130,11 +142,21 @@ impl Ci {
     }
 
     fn watching(&self) -> bool {
+        if matches!(self.trouble, Some(Trouble::Missing | Trouble::LoggedOut)) {
+            return false;
+        }
         self.runs.iter().any(|r| r.state.active()) || self.watch.is_some_and(|t| t.elapsed() < Duration::from_secs(120))
     }
 
     pub fn watch(&mut self) {
         self.watch = Some(Instant::now());
+        self.refresh(true);
+    }
+
+    pub fn retry(&mut self) {
+        self.trouble = None;
+        self.runs_rx = None;
+        self.fetched = None;
         self.refresh(true);
     }
 
@@ -145,13 +167,14 @@ impl Ci {
             return;
         }
         self.fetched = Some(Instant::now());
+        self.jobs_failed.clear();
         let fields = "databaseId,headSha,status,conclusion,workflowName,event,headBranch,createdAt,startedAt,updatedAt,displayTitle";
-        self.runs_rx = Some(gh(vec!["run".into(), "list".into(), "-R".into(), slug, "-L".into(), "100".into(), "--json".into(), fields.into(), "--jq".into(), RUNS_JQ.into()]));
+        self.runs_rx = Some(gh::fetch(vec!["run".into(), "list".into(), "-R".into(), slug, "-L".into(), "100".into(), "--json".into(), fields.into(), "--jq".into(), RUNS_JQ.into()]));
     }
 
     pub fn jobs(&mut self, run: u64) -> Option<&[Job]> {
         let fresh = self.jobs.contains_key(&run) && !self.stale.contains(&run);
-        if !fresh && !self.jobs_rx.contains_key(&run) {
+        if !fresh && !self.jobs_rx.contains_key(&run) && !self.jobs_failed.contains(&run) {
             self.stale.remove(&run);
             match self.cache_path(run).and_then(|p| std::fs::read_to_string(p).ok()) {
                 Some(text) => {
@@ -160,7 +183,7 @@ impl Ci {
                 None => {
                     if let Some(slug) = self.slug.clone() {
                         let args = vec!["run".into(), "view".into(), run.to_string(), "-R".into(), slug, "--json".into(), "jobs".into(), "--jq".into(), JOBS_JQ.into()];
-                        self.jobs_rx.insert(run, gh(args));
+                        self.jobs_rx.insert(run, gh::fetch(args));
                     }
                 }
             }
@@ -171,9 +194,10 @@ impl Ci {
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
         match self.runs_rx.as_ref().map(Receiver::try_recv) {
-            Some(Ok(text)) => {
+            Some(Ok(result)) => {
                 self.runs_rx = None;
-                if let Some(text) = text {
+                self.trouble = result.as_ref().err().cloned();
+                if let Ok(text) = result {
                     let _ = std::fs::write(self.dir.join("mg-ci"), &text);
                     changed = self.set_runs(&text);
                 }
@@ -184,20 +208,23 @@ impl Ci {
         let mut done = Vec::new();
         for (&run, rx) in &self.jobs_rx {
             match rx.try_recv() {
-                Ok(text) => done.push((run, text)),
+                Ok(text) => done.push((run, text.ok())),
                 Err(TryRecvError::Disconnected) => done.push((run, None)),
                 Err(TryRecvError::Empty) => {}
             }
         }
         for (run, text) in done {
             self.jobs_rx.remove(&run);
-            let Some(text) = text else { continue };
+            changed = true;
+            let Some(text) = text else {
+                self.jobs_failed.insert(run);
+                continue;
+            };
             if let Some(path) = self.cache_path(run) {
                 let _ = std::fs::create_dir_all(self.dir.join("mg-ci-jobs"));
                 let _ = std::fs::write(path, &text);
             }
             self.jobs.insert(run, parse_jobs(&text));
-            changed = true;
         }
         if self.watching() && self.fetched.is_none_or(|t| t.elapsed() > Duration::from_secs(8)) {
             self.refresh(true);
@@ -207,15 +234,43 @@ impl Ci {
 
     pub fn open(&self, run: u64) {
         let Some(slug) = &self.slug else { return };
-        let child = Command::new("gh")
-            .args(["run", "view", &run.to_string(), "-R", slug, "--web"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        if let Ok(mut child) = child {
-            std::thread::spawn(move || child.wait());
+        gh::detach("gh", &["run", "view", &run.to_string(), "-R", slug, "--web"]);
+    }
+
+    pub fn rows(&mut self, runs: &[u64], all_steps: bool) -> Vec<Option<Row>> {
+        let row = |depth, state, started, completed, name: &str, extra: String| Some(Row { depth, step: Step { name: name.into(), state, started, completed }, extra });
+        let mut rows: Vec<Option<Row>> = Vec::new();
+        for &id in runs {
+            let Some(run) = self.runs.iter().find(|r| r.id == id) else { continue };
+            let mut extra = vec![run.event.clone(), ago(run.created)];
+            if all_steps {
+                let short = run.sha.to_hex_with_len(7).to_string();
+                extra.splice(0..0, [run.branch.clone(), short]);
+            }
+            let end = if run.state.active() { 0 } else { run.updated };
+            rows.push(row(0, run.state, run.started, end, &run.workflow, extra.join("  ·  ")));
+            let failed = self.jobs_failed.contains(&id);
+            let Some(jobs) = self.jobs(id) else {
+                rows.push(row(1, if failed { State::Skipped } else { State::Queued }, 0, 0, if failed { "couldn't load jobs" } else { "loading jobs" }, String::new()));
+                continue;
+            };
+            for job in jobs {
+                if all_steps {
+                    rows.push(None);
+                }
+                let s = &job.step;
+                rows.push(row(1, s.state, s.started, s.completed, &s.name, String::new()));
+                for s in job.steps.iter().filter(|s| all_steps || s.state == State::Failure) {
+                    rows.push(row(2, s.state, s.started, s.completed, &s.name, String::new()));
+                }
+            }
         }
+        let name = |r: &Row| -> String { r.step.name.chars().take(if r.depth == 0 { 40 } else { 56 - r.depth * 4 }).collect() };
+        let col = rows.iter().flatten().map(|r| r.depth * 4 + name(r).chars().count()).max().unwrap_or(0);
+        for r in rows.iter_mut().flatten() {
+            r.step.name = format!("{:<w$}", name(r), w = col - r.depth * 4);
+        }
+        rows
     }
 
     fn cache_path(&self, run: u64) -> Option<PathBuf> {
@@ -224,6 +279,7 @@ impl Ci {
     }
 
     fn set_runs(&mut self, text: &str) -> bool {
+        self.loaded = true;
         let runs: Vec<Run> = text.lines().filter_map(parse_run).collect();
         let stale: Vec<u64> = runs
             .iter()
@@ -242,23 +298,6 @@ impl Ci {
         self.runs = runs;
         changed
     }
-}
-
-fn gh(args: Vec<String>) -> Fetch {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let out = Command::new("gh")
-            .args(&args)
-            .env("GH_PROMPT_DISABLED", "1")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
-        let _ = tx.send(out);
-    });
-    rx
 }
 
 fn unescape(s: &str) -> String {
@@ -320,4 +359,54 @@ pub fn duration(started: i64, completed: i64) -> String {
 
 pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ci(name: &str) -> Ci {
+        let dir = std::env::temp_dir().join(format!("mg-ci-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Ci::new(None, dir)
+    }
+
+    fn arrive(ci: &mut Ci, result: Result<&str, Trouble>) -> bool {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(result.map(String::from)).unwrap();
+        ci.runs_rx = Some(rx);
+        ci.poll()
+    }
+
+    #[test]
+    fn trouble_keeps_known_runs_until_a_fetch_works() {
+        let mut ci = ci("trouble");
+        let run = format!("7\t{}\tcompleted\tsuccess\tci\tpush\tmain\t1\t2\t3\ttitle\n", "a".repeat(40));
+        assert!(!ci.loaded);
+        assert!(!arrive(&mut ci, Err(Trouble::Failed("offline".into()))));
+        assert!(!ci.loaded && ci.trouble == Some(Trouble::Failed("offline".into())));
+        assert!(arrive(&mut ci, Ok(&run)));
+        assert!(ci.loaded && ci.trouble.is_none());
+        arrive(&mut ci, Err(Trouble::LoggedOut));
+        assert_eq!((ci.runs.len(), &ci.trouble), (1, &Some(Trouble::LoggedOut)));
+        assert!(arrive(&mut ci, Ok("")));
+        assert!(ci.runs.is_empty() && ci.trouble.is_none());
+        std::fs::remove_dir_all(&ci.dir).unwrap();
+    }
+
+    #[test]
+    fn rows_line_up_and_say_when_jobs_fail() {
+        let mut ci = ci("rows");
+        ci.set_runs(&format!("7\t{}\tcompleted\tfailure\tci\tpush\tmain\t1\t2\t3\ttitle\n", "a".repeat(40)));
+        ci.stale.clear();
+        ci.jobs.insert(7, parse_jobs("J\tbuild\tcompleted\tsuccess\t1\t2\nS\tcheckout\tcompleted\tsuccess\t1\t2\nS\tcargo test\tcompleted\tfailure\t1\t2\n"));
+        let names = |rows: Vec<Option<Row>>| rows.into_iter().map(|r| r.map(|r| r.step.name)).collect::<Vec<_>>();
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(names(ci.rows(&[7], true)), [some("ci                "), None, some("build         "), some("checkout  "), some("cargo test")]);
+        assert_eq!(names(ci.rows(&[7], false)), [some("ci                "), some("build         "), some("cargo test")]);
+        ci.jobs.clear();
+        ci.jobs_failed.insert(7);
+        assert_eq!(names(ci.rows(&[7], false))[1], some("couldn't load jobs"));
+        std::fs::remove_dir_all(&ci.dir).unwrap();
+    }
 }

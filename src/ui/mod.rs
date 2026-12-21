@@ -1,0 +1,168 @@
+mod bar;
+mod branch_log;
+mod cats;
+mod diff;
+mod github;
+mod input;
+mod lists;
+mod overlay;
+mod picker;
+
+use crossterm::event::KeyCode;
+use ratatui::Frame;
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+
+use self::bar::draw_hints;
+use self::diff::draw_diff;
+use self::github::{draw_list, draw_view, tab_spans};
+use self::lists::{draw_branches, draw_commits, draw_tree, row_width};
+use self::overlay::{draw_palette, draw_popup};
+use crate::app::{App, Focus, Hits, PanelHit, View};
+use crate::theme::*;
+
+pub use picker::draw_picker;
+
+fn layout(f: &mut Frame, widest: usize) -> [Rect; 3] {
+    let screen = f.area();
+    f.render_widget(Paragraph::new("").style(Style::new().bg(PANEL)), screen);
+    let body = Rect { width: screen.width.saturating_sub(2), height: screen.height.saturating_sub(1), ..screen };
+    let [main, _, status] =
+        Layout::vertical([Constraint::Fill(1), Constraint::Length(1), Constraint::Length(1)]).areas(body);
+    let left_width = (widest as u16 + 6).max(main.width * 3 / 10).clamp(44, (main.width * 2 / 5).max(44));
+    let [left, _, right] =
+        Layout::horizontal([Constraint::Length(left_width), Constraint::Length(3), Constraint::Fill(1)]).areas(main);
+    f.render_widget(Paragraph::new("").style(Style::new().bg(BLACK)), Rect { height: screen.height, ..left });
+    let inner = Rect { y: left.y + 1, height: left.height.saturating_sub(1), ..left };
+    let right = Rect { y: right.y + 1, height: right.height.saturating_sub(1), ..right };
+    [inner, right, status]
+}
+
+pub fn draw(f: &mut Frame, app: &mut App) {
+    let widest = app.status.rows.iter().map(row_width).max().unwrap_or(0);
+    let [inner, diff, status] = layout(f, widest);
+    app.page = diff.height.saturating_sub(1) as usize;
+    let views = app.views();
+    let weight = |v: &View| Constraint::Fill(if matches!(v, View::Branches | View::Github) { 1 } else { 2 });
+    let panels = Layout::vertical(views.iter().map(weight)).split(inner);
+    let mut hits = Hits { diff, ..Hits::default() };
+    for (view, &area) in views.into_iter().zip(panels.iter()) {
+        draw_panel(f, app, view, area, &mut hits);
+    }
+    draw_main(f, app, diff, &mut hits);
+    draw_hints(f, app, status, &mut hits);
+    if let Some(popup) = &app.popup {
+        hits.keys.clear();
+        draw_popup(f, popup, app.error.as_deref(), f.area(), &mut hits);
+    } else if let Some(palette) = &app.palette {
+        draw_palette(f, palette, f.area(), &mut hits);
+    }
+    app.hits = hits;
+}
+
+fn draw_panel(f: &mut Frame, app: &App, view: View, area: Rect, hits: &mut Hits) {
+    let active = app.view == view;
+    let (n, name, sel, len) = match view {
+        View::Status => ("1", "files", app.status.sel, app.status.rows.len()),
+        View::Branches => ("2", "branches", app.branch_sel, app.branches.len()),
+        View::Log => match &app.log.open {
+            Some(tree) => ("3", "commit files", tree.sel, tree.rows.len()),
+            None => ("3", "commits", app.log.sel, app.log.commits.len()),
+        },
+        View::Github => ("4", "github", app.github.sel(), app.github.len()),
+    };
+    let focus = match (active, &app.focus) {
+        (true, Focus::List) => Some(true),
+        (true, Focus::Diff) => Some(false),
+        _ => None,
+    };
+    let mut title = vec![Span::raw("  ")];
+    title.extend(panel_title(n, name, focus));
+    if view == View::Github {
+        title.extend(tab_spans(app, area.x + spans_width(&title) as u16, area.y, hits));
+    }
+    if len > 0 {
+        title.push(Span::styled(format!("  {} of {len}", sel + 1), Style::new().fg(TX3)));
+    }
+    f.render_widget(Paragraph::new(Line::from(title)), Rect { height: 1, ..area });
+    if app.loading(view) {
+        let dots = Paragraph::new(Line::styled(spinner(), Style::new().fg(TX2))).alignment(Alignment::Right);
+        f.render_widget(dots, Rect { x: area.x + 1, width: area.width.saturating_sub(4), height: 1, ..area });
+    }
+    let list = Rect { x: area.x + 1, y: area.y + 1, width: area.width.saturating_sub(2), height: area.height.saturating_sub(2) };
+    let height = list.height as usize;
+    let top = match app.hits.panels.iter().find(|p| p.view == view) {
+        Some(p) if (app.pin || p.sel == sel) && (p.top..p.top + height).contains(&sel) => p.top,
+        _ => window(sel, len, height),
+    };
+    let cursor = match (active, &app.focus) {
+        (true, Focus::List) => UI,
+        (true, Focus::Diff) => UI_FAINT,
+        _ => BLACK,
+    };
+    match view {
+        View::Status => draw_tree(f, &app.status, false, cursor, list, top, if app.search.is_some() { "no matches" } else { "clean" }),
+        View::Branches => draw_branches(f, app, cursor, list, top),
+        View::Log => match &app.log.open {
+            Some(tree) => draw_tree(f, tree, true, cursor, list, top, "no file changes"),
+            None => draw_commits(f, app, cursor, list, top),
+        },
+        View::Github => draw_list(f, app, cursor, list, top),
+    }
+    hits.panels.push(PanelHit { view, area, list, top, sel });
+}
+
+fn draw_main(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
+    let (name, title) = match app.view {
+        View::Github => ("github", String::new()),
+        _ => ("diff", diff::title(app)),
+    };
+    f.render_widget(Paragraph::new(Line::styled(title, Style::new().fg(TX2))), Rect { height: 1, ..area });
+    let [num, name] = panel_title("0", name, (app.focus == Focus::Diff).then_some(true));
+    let badge = Line::from(vec![num, Span::styled(name.content.trim_end().to_string(), name.style)]);
+    let width = (badge.width() as u16 + 2).min(area.width);
+    let spot = Rect { x: area.right() - width, width, height: 1, ..area };
+    f.render_widget(Paragraph::new(badge).alignment(Alignment::Right).style(Style::new().bg(PANEL)), spot);
+    hits.keys.push((spot, KeyCode::Char('0')));
+    let area = Rect { y: area.y + 1, height: area.height.saturating_sub(1), ..area };
+    match app.view {
+        View::Github => draw_view(f, app, area, hits),
+        _ => draw_diff(f, app, area),
+    }
+}
+
+fn panel_title(n: &str, name: &str, focus: Option<bool>) -> [Span<'static>; 2] {
+    let (num, label) = match focus {
+        Some(true) => (Style::new().fg(BLUE_DARK).bold(), Style::new().fg(BLUE).bold()),
+        Some(false) => (Style::new().fg(TX3), Style::new().fg(TX)),
+        None => (Style::new().fg(TX3), Style::new().fg(TX2)),
+    };
+    [Span::styled(format!("{n} "), num), Span::styled(format!("{name} "), label)]
+}
+
+fn button() -> Style {
+    Style::new().fg(PAPER).bg(BUTTON).bold()
+}
+
+fn window(sel: usize, len: usize, height: usize) -> usize {
+    if sel < height { 0 } else { sel.saturating_sub(height / 2).min(len.saturating_sub(height)) }
+}
+
+fn spans_width(spans: &[Span]) -> usize {
+    spans.iter().map(Span::width).sum()
+}
+
+fn millis() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis())
+}
+
+fn spinner() -> &'static str {
+    const FRAMES: [&str; 4] = ["●∙∙", "∙●∙", "∙∙●", "∙●∙"];
+    FRAMES[(millis() / 180) as usize % FRAMES.len()]
+}
+
+fn pulse() -> char {
+    if (millis() / 360).is_multiple_of(2) { '●' } else { '∙' }
+}

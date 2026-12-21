@@ -19,6 +19,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 imara-diff = { version = "0.2.0", default-features = false }
 libc = "0.2.191"
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
+toml_edit = "0.25.22"
 tree-sitter = "0.27.2"
 tree-sitter-bash = "0.25.1"
 tree-sitter-css = "0.25.0"

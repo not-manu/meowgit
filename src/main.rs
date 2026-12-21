@@ -1,9 +1,13 @@
 mod app;
 mod avatar;
 mod ci;
+mod config;
 mod diff;
 mod edit;
+mod format;
+mod gh;
 mod git;
+mod github;
 mod graph;
 mod highlight;
 mod palette;
@@ -21,7 +25,7 @@ use anyhow::Result;
 use crossterm::event::{self, Event, KeyEventKind};
 use crossterm::execute;
 use crossterm::style::Print;
-use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
+use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen, enable_raw_mode};
 use ratatui::{DefaultTerminal, Frame};
 
 use app::App;
@@ -35,14 +39,33 @@ fn main() -> Result<()> {
     let mut terminal = ratatui::init();
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = execute!(std::io::stdout(), event::DisableFocusChange, Print(MOUSE_OFF));
+        let _ = report(false);
         hook(info);
     }));
-    execute!(std::io::stdout(), event::EnableFocusChange, Print(MOUSE_ON))?;
+    report(true)?;
     let result = start(&mut terminal);
-    execute!(std::io::stdout(), event::DisableFocusChange, Print(MOUSE_OFF))?;
+    report(false)?;
     ratatui::restore();
     result
+}
+
+fn report(on: bool) -> std::io::Result<()> {
+    match on {
+        true => execute!(std::io::stdout(), event::EnableFocusChange, Print(MOUSE_ON)),
+        false => execute!(std::io::stdout(), event::DisableFocusChange, Print(MOUSE_OFF)),
+    }
+}
+
+fn outside<T>(terminal: &mut DefaultTerminal, task: impl FnOnce() -> T) -> Result<T> {
+    report(false)?;
+    ratatui::restore();
+    terminal.show_cursor()?;
+    let result = task();
+    enable_raw_mode()?;
+    execute!(std::io::stdout(), EnterAlternateScreen)?;
+    report(true)?;
+    terminal.clear()?;
+    Ok(result)
 }
 
 fn start(terminal: &mut DefaultTerminal) -> Result<()> {
@@ -99,7 +122,7 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
         if once {
             break;
         }
-        let background = app.job.is_some() || app.pushing.is_some() || app.stats_pending() || app.clean() || app.sad() || app.ci.busy() || app.index_busy() || app.search_pending();
+        let background = app.job.is_some() || app.pushing.is_some() || app.stats_pending() || app.clean() || app.sad() || app.github.busy() || app.index_busy() || app.search_pending();
         let busy = app.highlight.is_pending() || app.avatars.is_pending() || background;
         let wait = Duration::from_millis(if background { 80 } else { 10 });
         let wait = match app.settling() {
@@ -121,6 +144,14 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
         app.avatars.drain();
         app.avatars.transmit(&mut std::io::stdout())?;
         app.poll_job();
+        if std::mem::take(&mut app.github.login) {
+            let done = outside(terminal, gh::login)?.is_ok_and(|status| status.success());
+            app.github.retry();
+            app.refresh();
+            if !done {
+                app.error = Some("gh auth login didn't finish".into());
+            }
+        }
     }
     Ok(())
 }

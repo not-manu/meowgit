@@ -5,6 +5,7 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 
+use crate::config::{Config, HINTS};
 use crate::edit::{Edit, Event};
 
 const SKIP: [&str; 3] = ["Library", "node_modules", "target"];
@@ -20,6 +21,7 @@ pub struct Picker {
     pub top: usize,
     pub list: Rect,
     pub keys: Vec<(Rect, KeyCode)>,
+    pub hints: bool,
     pub done: Option<Option<PathBuf>>,
     rx: Option<Receiver<String>>,
 }
@@ -38,6 +40,7 @@ impl Picker {
             top: 0,
             list: Rect::default(),
             keys: Vec::new(),
+            hints: Config::load().on(&HINTS),
             done: None,
             rx: Some(rx),
         }
