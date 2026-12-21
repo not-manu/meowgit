@@ -205,6 +205,9 @@ impl App {
     pub fn finish_loading(&mut self) -> bool {
         let Some(overview) = self.loading.take().and_then(|handle| handle.join().ok()) else { return false };
         self.set_overview(overview);
+        if let Some(commit) = self.log.selected() {
+            self.repo.warm_commit(commit.id);
+        }
         true
     }
 
@@ -215,7 +218,8 @@ impl App {
         if self.index_busy() {
             return;
         }
-        match self.repo.status() {
+        let (mut warmup, empty) = (highlight::Warmup::default(), self.status.rows.is_empty());
+        match self.repo.status(|path| if empty { warmup.found(path) }) {
             Ok(changes) => {
                 self.all_changes = changes;
                 if let Some(s) = &mut self.search {

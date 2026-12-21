@@ -112,6 +112,15 @@ impl TreeView {
     }
 }
 
+pub fn sorts_before(a: &str, b: &str) -> bool {
+    sort_keys(a).lt(sort_keys(b))
+}
+
+fn sort_keys(path: &str) -> impl Iterator<Item = (bool, String)> {
+    let dirs = path.matches('/').count();
+    path.split('/').enumerate().map(move |(i, part)| if i < dirs { (false, part.to_string()) } else { (true, part.to_lowercase()) })
+}
+
 fn rows(changes: &[Change], collapsed: &HashSet<String>) -> Vec<Row> {
     let mut root = Dir::default();
     for (i, change) in changes.iter().enumerate() {
@@ -147,5 +156,23 @@ fn flatten(dir: &Dir, prefix: &str, depth: usize, changes: &[Change], collapsed:
     files.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
     for (name, i) in files {
         out.push(Row { depth, name, path: changes[i].path.clone(), change: Some(i), expanded: false });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sorts_paths_like_the_tree_shows_them() {
+        let paths = ["README.md", "b/z.rs", "a.txt", "b/a/deep.rs", "Zed/x", "b/B.rs", "b/a.rs", "abc/x", ".gitignore"];
+        let tree = TreeView::new(paths.map(|path| Change { path: path.into(), ..Default::default() }).to_vec());
+        let shown: Vec<&str> = tree.files().into_iter().map(|i| paths[i]).collect();
+        assert_eq!(shown.len(), paths.len());
+        for (i, a) in shown.iter().enumerate() {
+            for (j, b) in shown.iter().enumerate() {
+                assert_eq!(sorts_before(a, b), i < j, "{a} {b}");
+            }
+        }
     }
 }

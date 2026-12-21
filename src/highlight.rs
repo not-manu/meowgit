@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -9,8 +9,16 @@ use ratatui::style::{Modifier, Style};
 use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
 
 use crate::theme::*;
+use crate::tree;
 
 const MAX_BYTES: usize = 256 * 1024;
+const MAX_WARM: usize = 3;
+const WORKERS: usize = 3;
+
+const LANGS: usize = Lang::Latex as usize + 1;
+
+static CONFIGS: [OnceLock<Option<HighlightConfiguration>>; LANGS] = [const { OnceLock::new() }; LANGS];
+static LOADERS: [Once; LANGS] = [const { Once::new() }; LANGS];
 
 pub type Lines = Vec<Vec<(usize, usize, Style)>>;
 
@@ -55,7 +63,28 @@ impl Lang {
         })
     }
 
-    fn config(self) -> Option<HighlightConfiguration> {
+    fn load_ms(self) -> u32 {
+        match self {
+            Lang::Latex => 22,
+            Lang::Rust | Lang::TypeScript | Lang::Tsx => 13,
+            Lang::JavaScript => 5,
+            Lang::Python | Lang::Bash | Lang::Yaml => 3,
+            Lang::Markdown | Lang::Lua | Lang::Go => 1,
+            Lang::Json | Lang::Toml | Lang::Css | Lang::Html => 0,
+        }
+    }
+
+    fn config(self) -> Option<&'static HighlightConfiguration> {
+        CONFIGS[self as usize].get_or_init(|| self.load()).as_ref()
+    }
+
+    fn warm(self) {
+        if self.load_ms() > 0 {
+            LOADERS[self as usize].call_once(|| _ = std::thread::spawn(move || self.config()));
+        }
+    }
+
+    fn load(self) -> Option<HighlightConfiguration> {
         use tree_sitter_javascript as js;
         use tree_sitter_typescript as ts;
         let (language, highlights, locals): (tree_sitter::Language, String, String) = match self {
@@ -172,6 +201,29 @@ const CAPTURES: &[(&str, Style)] = &[
     ("variable.parameter", fg(TX)),
 ];
 
+#[derive(Default)]
+pub struct Warmup {
+    first: Option<String>,
+    langs: Vec<Lang>,
+}
+
+impl Warmup {
+    pub fn found(&mut self, path: &str) {
+        let Some(lang) = Lang::detect(path).filter(|l| l.load_ms() > 0 && !self.langs.contains(l)) else { return };
+        if self.langs.len() < MAX_WARM && self.first.as_ref().is_none_or(|first| tree::sorts_before(path, first)) {
+            self.first = Some(path.to_string());
+            self.langs.push(lang);
+            lang.warm();
+        }
+    }
+}
+
+pub fn load_slowest<'a>(paths: impl Iterator<Item = &'a str>) {
+    if let Some(lang) = paths.filter_map(Lang::detect).max_by_key(|l| l.load_ms()) {
+        lang.config();
+    }
+}
+
 const MAX_CACHED: usize = 512;
 
 struct Job {
@@ -185,7 +237,7 @@ pub struct Cache {
     jobs: Sender<Job>,
     results: Receiver<(u64, Option<Lines>)>,
     generation: Arc<AtomicU64>,
-    done: HashMap<u64, Option<Lines>>,
+    done: HashMap<u64, (u64, Option<Lines>)>,
     pending: HashSet<u64>,
 }
 
@@ -195,26 +247,31 @@ impl Cache {
         let (tx, results) = channel();
         let generation = Arc::new(AtomicU64::new(0));
         let current = generation.clone();
-        std::thread::spawn(move || {
-            let mut highlighter = Highlighter::new();
-            let mut configs: HashMap<Lang, Option<HighlightConfiguration>> = HashMap::new();
-            for job in rx {
-                if job.generation < current.load(Ordering::Relaxed) {
-                    continue;
+        let rx = Arc::new(Mutex::new(rx));
+        for _ in 0..WORKERS {
+            let (rx, tx, current) = (rx.clone(), tx.clone(), current.clone());
+            std::thread::spawn(move || {
+                let mut highlighter = Highlighter::new();
+                while let Some(job) = next_job(&rx) {
+                    if job.generation < current.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    let lines = job.lang.config().and_then(|c| run(&mut highlighter, c, &job.src));
+                    if tx.send((job.key, lines)).is_err() {
+                        break;
+                    }
                 }
-                let config = configs.entry(job.lang).or_insert_with(|| job.lang.config());
-                let lines = config.as_ref().and_then(|c| run(&mut highlighter, c, &job.src));
-                if tx.send((job.key, lines)).is_err() {
-                    break;
-                }
-            }
-        });
+            });
+        }
         Cache { jobs, results, generation, done: HashMap::new(), pending: HashSet::new() }
     }
 
     pub fn next_generation(&mut self) {
-        self.generation.fetch_add(1, Ordering::Relaxed);
+        let last = self.generation.fetch_add(1, Ordering::Relaxed);
         self.pending.clear();
+        if self.done.len() >= MAX_CACHED {
+            self.done.retain(|_, (used, _)| *used == last);
+        }
     }
 
     pub fn request(&mut self, lang: Option<Lang>, src: &[u8]) -> Option<u64> {
@@ -226,15 +283,20 @@ impl Cache {
         lang.hash(&mut hasher);
         src.hash(&mut hasher);
         let key = hasher.finish();
-        if !self.done.contains_key(&key) && self.pending.insert(key) {
-            let generation = self.generation.load(Ordering::Relaxed);
+        let generation = self.generation.load(Ordering::Relaxed);
+        if let Some((used, _)) = self.done.get_mut(&key) {
+            *used = generation;
+        } else if self.pending.insert(key) {
+            if self.pending.len() > 1 {
+                lang.warm();
+            }
             let _ = self.jobs.send(Job { key, lang, src: src.to_vec(), generation });
         }
         Some(key)
     }
 
     pub fn get(&self, key: u64) -> Option<&Lines> {
-        self.done.get(&key)?.as_ref()
+        self.done.get(&key)?.1.as_ref()
     }
 
     pub fn ready(&self, key: u64) -> bool {
@@ -263,12 +325,13 @@ impl Cache {
     }
 
     fn store(&mut self, (key, lines): (u64, Option<Lines>)) {
-        if self.done.len() >= MAX_CACHED {
-            self.done.clear();
-        }
         self.pending.remove(&key);
-        self.done.insert(key, lines);
+        self.done.insert(key, (self.generation.load(Ordering::Relaxed), lines));
     }
+}
+
+fn next_job(jobs: &Mutex<Receiver<Job>>) -> Option<Job> {
+    jobs.lock().ok()?.recv().ok()
 }
 
 fn run(highlighter: &mut Highlighter, config: &HighlightConfiguration, src: &[u8]) -> Option<Lines> {
@@ -333,8 +396,44 @@ mod tests {
         for (path, src) in langs {
             let lang = Lang::detect(path).unwrap();
             let config = lang.config().unwrap_or_else(|| panic!("{path}: query failed to compile"));
-            let lines = run(&mut highlighter, &config, src.as_bytes()).unwrap();
+            let lines = run(&mut highlighter, config, src.as_bytes()).unwrap();
             assert!(lines.iter().any(|l| !l.is_empty()), "{path}: nothing highlighted");
         }
+    }
+
+    #[test]
+    fn warms_languages_likely_to_be_shown_first() {
+        let mut warmup = Warmup::default();
+        for path in ["README.md", "b.lock", "a.toml", "z.go", "src/x.md", "src/lua/y.lua", "tools/z.py", "lib/z.yaml", "a/a.sh"] {
+            warmup.found(path);
+        }
+        assert!(warmup.langs == [Lang::Markdown, Lang::Lua, Lang::Yaml]);
+    }
+
+    #[test]
+    fn colors_files_of_several_languages() {
+        let mut cache = Cache::new();
+        let files = [("a.go", "package main\n"), ("b.lua", "local x = 1\n"), ("c.py", "import os\n"), ("d.json", "{\"a\": 1}\n"), ("e.css", "a { color: red; }\n")];
+        let keys = files.map(|(path, src)| cache.request(Lang::detect(path), src.as_bytes()).unwrap());
+        cache.wait(Duration::from_secs(20));
+        assert!(!cache.is_pending() && keys.iter().all(|&key| cache.get(key).is_some_and(|lines| !lines[0].is_empty())));
+    }
+
+    #[test]
+    fn keeps_the_colors_of_a_huge_diff_until_it_is_left() {
+        let mut cache = Cache::new();
+        let request = |cache: &mut Cache, from: usize, count: usize| -> Vec<u64> {
+            cache.next_generation();
+            let keys = (from..from + count).map(|n| cache.request(Some(Lang::Json), format!("[{n}]\n").as_bytes()).unwrap()).collect();
+            cache.wait(Duration::from_secs(20));
+            keys
+        };
+        let huge = request(&mut cache, 0, MAX_CACHED + 100);
+        assert!(huge.iter().all(|&key| cache.get(key).is_some()));
+        request(&mut cache, 0, MAX_CACHED + 100);
+        assert!(huge.iter().all(|&key| cache.get(key).is_some()));
+        request(&mut cache, 5000, 1);
+        request(&mut cache, 5000, 1);
+        assert_eq!(cache.done.len(), 1);
     }
 }

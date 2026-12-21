@@ -254,7 +254,7 @@ def environment(work):
 def measure(paths, args):
     env = environment(args.work)
     samples, missed = {}, {}
-    for repo in sorted((args.work / "repos").iterdir()):
+    for repo in sorted(p for p in (args.work / "repos").iterdir() if p.is_dir()):
         into = samples.setdefault(repo.name, {name: {} for name in paths})
         for kind, rounds in ((startup, args.runs + 1), (scroll, args.scrolls)):
             for n in range(rounds):

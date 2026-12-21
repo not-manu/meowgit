@@ -1,4 +1,6 @@
 use std::collections::BTreeMap;
+use std::io::{Read, Seek, SeekFrom};
+use std::ops::ControlFlow;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
@@ -6,6 +8,8 @@ use gix::bstr::{BStr, ByteSlice};
 use gix::index::entry::{Flags, Mode, Stat};
 use gix::objs::tree::EntryKind;
 use gix::status::index_worktree::iter::Summary;
+
+use crate::highlight;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -100,7 +104,7 @@ pub struct Overview {
 
 pub struct Repo {
     repo: gix::Repository,
-    index: gix::index::File,
+    index: gix::worktree::Index,
 }
 
 impl Repo {
@@ -110,7 +114,7 @@ impl Repo {
 
     pub fn discover() -> Result<Self> {
         let mut repo = Self::open()?;
-        repo.index = load_index(&repo.repo)?;
+        repo.index = repo.fresh_index()?;
         Ok(repo)
     }
 
@@ -124,11 +128,31 @@ impl Repo {
     }
 
     pub fn spawn_overview(&self, count: usize) -> std::thread::JoinHandle<Overview> {
+        self.spawn(move |repo| repo.overview(count))
+    }
+
+    pub fn warm_commit(&self, id: gix::ObjectId) {
+        self.spawn(move |repo| {
+            if let Ok(paths) = repo.changed_paths(id, MAX_WARM_FILES) {
+                highlight::load_slowest(paths.iter().map(String::as_str));
+            }
+        });
+    }
+
+    fn spawn<T: Send + 'static>(&self, work: impl FnOnce(Repo) -> T + Send + 'static) -> std::thread::JoinHandle<T> {
         let shared = self.repo.clone().into_sync();
         std::thread::spawn(move || {
             let repo = shared.to_thread_local();
-            Repo { index: empty_index(&repo), repo }.overview(count)
+            work(Repo { index: empty_index(&repo), repo })
         })
+    }
+
+    fn fresh_index(&self) -> Result<gix::worktree::Index> {
+        let index = self.repo.index_or_empty()?;
+        if index.checksum() == index_checksum(&self.repo.index_path()) {
+            return Ok(index);
+        }
+        Ok(gix::worktree::Index::new(self.repo.open_index()?.into()))
     }
 
     pub fn name(&self) -> String {
@@ -153,12 +177,13 @@ impl Repo {
         self.repo.workdir().map(PathBuf::from).unwrap_or_default()
     }
 
-    pub fn status(&mut self) -> Result<Vec<Change>> {
+    pub fn status(&mut self, mut found: impl FnMut(&str)) -> Result<Vec<Change>> {
         use gix::status::Item;
-        self.index = load_index(&self.repo)?;
+        self.index = self.fresh_index()?;
         let iter = self
             .repo
             .status(gix::progress::Discard)?
+            .index(self.index.clone().into())
             .untracked_files(gix::status::UntrackedFiles::Files)
             .index_worktree_rewrites(None)
             .tree_index_track_renames(gix::status::tree_index::TrackRenames::AsConfigured)
@@ -174,6 +199,7 @@ impl Repo {
                 }
                 Item::TreeIndex(c) => (true, tree_kind(c)),
             };
+            found(&path);
             let from = match &item {
                 Item::TreeIndex(gix::diff::index::ChangeRef::Rewrite { source_location, .. }) => Some(source_location.to_str_lossy().into_owned()),
                 _ => None,
@@ -226,7 +252,7 @@ impl Repo {
     }
 
     fn replace(&mut self, objects: Vec<(&str, Option<(Stat, gix::ObjectId, Mode)>)>) -> Result<()> {
-        let mut index = load_index(&self.repo)?;
+        let mut index = self.fresh_index()?.into_owned_or_cloned();
         let targets: Vec<&BStr> = objects.iter().map(|(p, _)| p.as_bytes().as_bstr()).collect();
         index.remove_entries(|_, path, _| targets.contains(&path));
         for (path, entry) in &objects {
@@ -236,7 +262,7 @@ impl Repo {
         }
         index.sort_entries();
         index.write(Default::default(), Default::default())?;
-        self.index = index;
+        self.index = gix::worktree::Index::new(index.into());
         Ok(())
     }
 
@@ -531,14 +557,31 @@ echo $? > \"$1/exit.tmp\" && mv \"$1/exit.tmp\" \"$1/exit\"
         Ok(out)
     }
 
-    pub fn commit_changes(&self, id: gix::ObjectId) -> Result<Vec<Change>> {
-        use gix::object::tree::diff::ChangeDetached as C;
+    fn commit_trees(&self, id: gix::ObjectId) -> Result<(Option<gix::Tree<'_>>, gix::Tree<'_>)> {
         let commit = self.repo.find_commit(id)?;
-        let tree = commit.tree()?;
         let parent = match commit.parent_ids().next() {
             Some(parent) => Some(parent.object()?.into_commit().tree()?),
             None => None,
         };
+        Ok((parent, commit.tree()?))
+    }
+
+    fn changed_paths(&self, id: gix::ObjectId, limit: usize) -> Result<Vec<String>> {
+        let (parent, tree) = self.commit_trees(id)?;
+        let parent = parent.unwrap_or_else(|| self.repo.empty_tree());
+        let mut paths = Vec::new();
+        let _ = parent.changes()?.options(|o| _ = o.track_rewrites(None)).for_each_to_obtain_tree(&tree, |change| {
+            if !change.entry_mode().is_tree() {
+                paths.push(change.location().to_str_lossy().into_owned());
+            }
+            Ok(if paths.len() < limit { ControlFlow::Continue(()) } else { ControlFlow::Break(()) })
+        });
+        Ok(paths)
+    }
+
+    pub fn commit_changes(&self, id: gix::ObjectId) -> Result<Vec<Change>> {
+        use gix::object::tree::diff::ChangeDetached as C;
+        let (parent, tree) = self.commit_trees(id)?;
         let mut out: Vec<Change> = Vec::new();
         for change in self.repo.diff_tree_to_tree(parent.as_ref(), &tree, None)? {
             let (path, kind, from, old, new, mode) = match change {
@@ -616,6 +659,7 @@ echo $? > \"$1/exit.tmp\" && mv \"$1/exit.tmp\" \"$1/exit\"
 }
 
 const MAX_BLOB: u64 = 1 << 20;
+const MAX_WARM_FILES: usize = 100;
 
 pub enum Content {
     Missing,
@@ -633,15 +677,16 @@ impl Content {
     }
 }
 
-fn load_index(repo: &gix::Repository) -> Result<gix::index::File> {
-    Ok(match repo.open_index() {
-        Ok(index) => index,
-        Err(_) => empty_index(repo),
-    })
+fn empty_index(repo: &gix::Repository) -> gix::worktree::Index {
+    gix::worktree::Index::new(gix::index::File::from_state(gix::index::State::new(repo.object_hash()), repo.index_path()).into())
 }
 
-fn empty_index(repo: &gix::Repository) -> gix::index::File {
-    gix::index::File::from_state(gix::index::State::new(repo.object_hash()), repo.index_path())
+fn index_checksum(path: &std::path::Path) -> Option<gix::ObjectId> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hash = [0; 20];
+    file.seek(SeekFrom::End(-(hash.len() as i64))).ok()?;
+    file.read_exact(&mut hash).ok()?;
+    Some(gix::ObjectId::from_bytes_or_panic(&hash))
 }
 
 fn mode(kind: EntryKind) -> Mode {
@@ -698,4 +743,161 @@ fn git_error(stderr: &str) -> String {
         .or_else(|| lines.next_back())
         .unwrap_or("git failed")
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fixture {
+        dir: PathBuf,
+        repo: Repo,
+    }
+
+    impl Fixture {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("mg-test-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            run_git(&dir, &["init", "--quiet"]).unwrap();
+            for (key, value) in [("user.name", "test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false"), ("core.autocrlf", "false")] {
+                run_git(&dir, &["config", key, value]).unwrap();
+            }
+            let repo = gix::open(&dir).unwrap();
+            Fixture { dir, repo: Repo { index: empty_index(&repo), repo } }
+        }
+
+        fn write(&self, path: &str, text: &str) {
+            let path = self.dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+
+        fn git(&self, args: &[&str]) {
+            run_git(&self.dir, args).unwrap();
+        }
+
+        fn commit(&self, files: &[(&str, &str)]) -> gix::ObjectId {
+            for (path, text) in files {
+                self.write(path, text);
+            }
+            self.git(&["add", "--all"]);
+            self.git(&["commit", "--quiet", "-m", "x"]);
+            self.repo.repo.head_id().unwrap().detach()
+        }
+
+        fn status(&mut self) -> Vec<(String, Option<Kind>, Option<Kind>)> {
+            self.repo.status(|_| ()).unwrap().into_iter().map(|c| (c.path, c.staged, c.unstaged)).collect()
+        }
+
+        fn staged_text(&self, path: &str) -> String {
+            match self.repo.index_blob(path) {
+                Content::Data(data) => String::from_utf8(data).unwrap(),
+                _ => panic!("{path} is not in the index"),
+            }
+        }
+
+        fn index_file(&self) -> PathBuf {
+            self.repo.repo.index_path()
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn change(path: &str, staged: Option<Kind>, unstaged: Option<Kind>) -> (String, Option<Kind>, Option<Kind>) {
+        (path.into(), staged, unstaged)
+    }
+
+    #[test]
+    fn status_sees_git_add_from_outside() {
+        let mut f = Fixture::new("outside");
+        f.commit(&[("a.txt", "one\n")]);
+        f.write("a.txt", "two\n");
+        assert_eq!(f.status(), [change("a.txt", None, Some(Kind::Modified))]);
+        assert_eq!(f.staged_text("a.txt"), "one\n");
+        f.git(&["add", "a.txt"]);
+        assert_eq!(f.status(), [change("a.txt", Some(Kind::Modified), None)]);
+        assert_eq!(f.staged_text("a.txt"), "two\n");
+        f.git(&["reset", "--quiet"]);
+        assert_eq!(f.status(), [change("a.txt", None, Some(Kind::Modified))]);
+        assert_eq!(f.staged_text("a.txt"), "one\n");
+    }
+
+    #[test]
+    fn status_sees_an_index_that_changed_without_a_newer_time() {
+        for skip_hash in ["false", "true"] {
+            let mut f = Fixture::new(&format!("same-time-{skip_hash}"));
+            f.git(&["config", "index.skipHash", skip_hash]);
+            f.commit(&[("a.txt", "one\n")]);
+            f.repo.repo = gix::open(&f.dir).unwrap();
+            f.write("a.txt", "two\n");
+            assert_eq!(f.status(), [change("a.txt", None, Some(Kind::Modified))]);
+            let read_at = f.index_file().metadata().unwrap().modified().unwrap();
+            f.git(&["add", "a.txt"]);
+            assert_eq!(index_checksum(&f.index_file()).unwrap().is_null(), skip_hash == "true");
+            for time in [read_at, read_at - std::time::Duration::from_secs(60)] {
+                std::fs::File::options().write(true).open(f.index_file()).unwrap().set_modified(time).unwrap();
+                assert_eq!(f.status(), [change("a.txt", Some(Kind::Modified), None)], "skipHash {skip_hash}");
+                assert_eq!(f.staged_text("a.txt"), "two\n");
+            }
+        }
+    }
+
+    #[test]
+    fn status_sees_its_own_staging() {
+        let mut f = Fixture::new("own");
+        f.commit(&[("a.txt", "one\n")]);
+        f.write("a.txt", "two\n");
+        f.write("new.txt", "new\n");
+        let unstaged = [change("a.txt", None, Some(Kind::Modified)), change("new.txt", None, Some(Kind::Untracked))];
+        assert_eq!(f.status(), unstaged);
+        for _ in 0..3 {
+            f.repo.stage(&["a.txt", "new.txt"]).unwrap();
+            assert_eq!(f.status(), [change("a.txt", Some(Kind::Modified), None), change("new.txt", Some(Kind::Added), None)]);
+            f.repo.unstage(&["a.txt", "new.txt"]).unwrap();
+            assert_eq!(f.status(), unstaged);
+        }
+    }
+
+    #[test]
+    fn status_and_staging_work_before_the_first_commit() {
+        let mut f = Fixture::new("unborn");
+        f.write("a.txt", "one\n");
+        assert!(!f.index_file().exists());
+        assert_eq!(f.status(), [change("a.txt", None, Some(Kind::Untracked))]);
+        f.repo.stage(&["a.txt"]).unwrap();
+        assert_eq!(f.status(), [change("a.txt", Some(Kind::Added), None)]);
+        std::fs::remove_file(f.index_file()).unwrap();
+        assert_eq!(f.status(), [change("a.txt", None, Some(Kind::Untracked))]);
+    }
+
+    #[test]
+    fn staging_leaves_a_broken_index_alone() {
+        let mut f = Fixture::new("broken");
+        f.commit(&[("a.txt", "one\n"), ("b.txt", "one\n")]);
+        f.write("a.txt", "two\n");
+        std::fs::write(f.index_file(), "not an index, but longer than a checksum").unwrap();
+        assert!(f.repo.status(|_| ()).is_err());
+        assert!(f.repo.stage(&["a.txt"]).is_err() && f.repo.unstage(&["a.txt"]).is_err());
+        assert_eq!(std::fs::read_to_string(f.index_file()).unwrap(), "not an index, but longer than a checksum");
+    }
+
+    #[test]
+    fn lists_changed_paths_up_to_a_limit() {
+        let f = Fixture::new("paths");
+        let first = f.commit(&[("a.txt", "one\n"), ("src/b.rs", "one\n"), ("src/c.rs", "one\n")]);
+        let second = f.commit(&[("src/c.rs", "two\n")]);
+        let paths = |id, limit| {
+            let mut paths = f.repo.changed_paths(id, limit).unwrap();
+            paths.sort();
+            paths
+        };
+        assert_eq!(paths(first, 100), ["a.txt", "src/b.rs", "src/c.rs"]);
+        assert_eq!(paths(second, 100), ["src/c.rs"]);
+        assert_eq!(paths(first, 2).len(), 2);
+    }
 }
