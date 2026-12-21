@@ -6,9 +6,13 @@ use std::path::{Path, PathBuf};
 
 use toml_edit::{Document, Item};
 
+use crate::themes;
+
 pub static HINTS: Setting = Setting { key: "hints", label: "show keys in the bottom bar", default: Value::Bool(true) };
 pub static AVATARS: Setting = Setting { key: "avatars", label: "profile pictures instead of letters", default: Value::Bool(true) };
-pub static ALL: [&Setting; 2] = [&HINTS, &AVATARS];
+pub static ICONS: Setting = Setting { key: "icons", label: "file icons, needs a nerd font", default: Value::Bool(true) };
+pub static THEME: Setting = Setting { key: "theme", label: "colors", default: Value::Text(Cow::Borrowed(themes::DEFAULT)) };
+pub static ALL: [&Setting; 4] = [&THEME, &HINTS, &AVATARS, &ICONS];
 
 pub struct Setting {
     pub key: &'static str,
@@ -67,6 +71,10 @@ impl Config {
         let mut result = Ok(());
         for setting in ALL {
             match find(&doc, &text, setting) {
+                Ok(Some(Value::Text(name))) if setting.key == THEME.key && !themes::all().any(|(known, _)| known == name) => {
+                    let span = doc.get_key_value(setting.key).and_then(|(key, _)| key.span());
+                    result = result.and(Err(at(&text, span, &format!("no theme called {name:?}, using {}", themes::DEFAULT))));
+                }
                 Ok(Some(value)) => drop(self.values.insert(setting.key, value)),
                 Ok(None) => {}
                 Err(problem) => result = result.and(Err(problem)),
@@ -81,6 +89,10 @@ impl Config {
 
     pub fn on(&self, setting: &Setting) -> bool {
         *self.get(setting) == Value::Bool(true)
+    }
+
+    pub fn text<'a>(&'a self, setting: &'a Setting) -> &'a str {
+        if let Value::Text(text) = self.get(setting) { text } else { "" }
     }
 
     pub fn set(&mut self, setting: &Setting, value: Value) -> Result<(), String> {
@@ -205,6 +217,20 @@ mod tests {
         assert!(config.set(&HINTS, Value::Bool(false)).is_err_and(|e| e.starts_with("not saved, config.toml line 2: ")));
         assert!(!config.on(&HINTS));
         assert_eq!(file.text(), text);
+    }
+
+    #[test]
+    fn unknown_theme_gives_the_default_until_one_is_chosen() {
+        let text = "icons = false\ntheme = \"nrod\" # mine\n";
+        let file = Scratch::new("theme", Some(text));
+        let mut config = file.load();
+        assert_eq!(config.problem.as_deref(), Some("config.toml line 2: no theme called \"nrod\", using flexoki-dark"));
+        assert_eq!((config.text(&THEME), config.on(&ICONS)), (themes::DEFAULT, false));
+        config.set(&ICONS, Value::Bool(true)).unwrap();
+        assert_eq!(file.text(), text.replace("false", "true"));
+        config.set(&THEME, Value::Text("nord".into())).unwrap();
+        assert_eq!(file.text(), "icons = true\ntheme = \"nord\" # mine\n");
+        assert!(file.load().problem.is_none() && file.load().text(&THEME) == "nord");
     }
 
     #[test]

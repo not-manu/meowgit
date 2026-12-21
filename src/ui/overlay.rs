@@ -31,12 +31,14 @@ fn modal(f: &mut Frame, lines: Vec<Line>, width: u16, screen: Rect) -> (Rect, Re
 }
 
 pub(super) fn draw_palette(f: &mut Frame, palette: &Palette, screen: Rect, hits: &mut Hits) {
-    const ROWS: usize = 12;
-    let width = 64.min(screen.width.saturating_sub(4));
-    let inner = width.saturating_sub(4) as usize;
     let page = &palette.page;
+    let preview = page.commands.iter().any(|c| c.preview.is_some());
+    let rows = if preview { (screen.height.saturating_sub(12) as usize / 2).clamp(5, 15) } else { 12 };
+    let width = if preview { 36 } else { 64 }.min(screen.width.saturating_sub(4));
+    let screen = if preview { Rect { x: screen.right().saturating_sub(width + 3), width, ..screen } } else { screen };
+    let inner = width.saturating_sub(4) as usize;
     let shown = page.shown();
-    let top = page.sel.saturating_sub(ROWS - 1);
+    let top = page.sel.saturating_sub(rows - 1);
     let (input, x) = edit_spans(&page.input, inner.saturating_sub(2), "type to filter");
     let mut lines = vec![
         Line::styled(format!("  {}", page.title), Style::new().fg(TX).bold()),
@@ -46,7 +48,7 @@ pub(super) fn draw_palette(f: &mut Frame, palette: &Palette, screen: Rect, hits:
     ];
     let first = lines.len() as u16;
     let notes = page.commands.iter().filter(|c| !c.note.is_empty()).map(|c| c.label.width()).max().unwrap_or(0);
-    for (i, c) in shown.iter().enumerate().skip(top).take(ROWS) {
+    for (i, c) in shown.iter().enumerate().skip(top).take(rows) {
         let label = if c.note.is_empty() { c.label.to_string() } else { format!("{:<notes$}  ", c.label) };
         let (right, fg) = if c.value.is_empty() { (c.key, CYAN) } else { (c.value.as_str(), if c.value == "off" { TX2 } else { BLUE }) };
         let pad = inner.saturating_sub(label.width() + c.note.width() + right.width());
@@ -67,7 +69,7 @@ pub(super) fn draw_palette(f: &mut Frame, palette: &Palette, screen: Rect, hits:
     lines.push(Line::raw(""));
     let (area, body) = modal(f, lines, width, screen);
     let row = |y: u16| Rect { y: body.y + y, height: 1, ..area }.intersection(area);
-    hits.palette = (top..shown.len()).take(ROWS).map(|i| (row(first + (i - top) as u16), i)).collect();
+    hits.palette = (top..shown.len()).take(rows).map(|i| (row(first + (i - top) as u16), i)).collect();
     let esc = Rect { x: area.right().saturating_sub(5), width: 3, ..row(0) };
     f.render_widget(Paragraph::new(Span::styled("esc", Style::new().fg(TX3))), esc);
     hits.keys = vec![(esc, KeyCode::Esc)];

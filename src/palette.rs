@@ -9,6 +9,9 @@ pub enum Do {
     Key(KeyEvent),
     Settings,
     Toggle(&'static Setting),
+    Themes,
+    ShowTheme(String),
+    SaveTheme(&'static str),
     Tab(Tab),
 }
 

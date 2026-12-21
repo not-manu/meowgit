@@ -7,10 +7,11 @@ use ratatui::widgets::Paragraph;
 use super::branch_log::{BranchCols, branch_header, branch_row};
 use super::cats::{draw_cat, draw_clean, sad_cat};
 use super::github::check_line;
-use super::lists::{sync_color, tag_spans};
+use super::lists::{icon_span, sync_color, tag_spans};
 use super::millis;
 use crate::app::{App, View};
 use crate::ci::State;
+use crate::config::ICONS;
 use crate::diff::LineKind;
 use crate::theme::{self, *};
 
@@ -40,7 +41,8 @@ pub(super) fn draw_diff(f: &mut Frame, app: &App, area: Rect) {
             LineKind::Title => Line::styled(l.text.as_str(), Style::new().fg(TX2).add_modifier(Modifier::BOLD)),
             LineKind::Message => Line::styled(l.text.as_str(), Style::new().fg(TX)),
             LineKind::File => {
-                let mut spans = vec![Span::styled(l.text.as_str(), Style::new().fg(BLUE).add_modifier(Modifier::BOLD))];
+                let mut spans = if app.config.on(&ICONS) { vec![icon_span(l.text.rsplit('/').next().unwrap_or(&l.text))] } else { Vec::new() };
+                spans.push(Span::styled(l.text.as_str(), Style::new().fg(BLUE).add_modifier(Modifier::BOLD)));
                 if let (Some(a), Some(d)) = (l.old, l.new) {
                     spans.push(Span::styled(format!("  +{a}"), Style::new().fg(GREEN)));
                     spans.push(Span::styled(format!(" -{d}"), Style::new().fg(RED)));

@@ -5,8 +5,9 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 
-use crate::config::{Config, HINTS};
+use crate::config::{Config, HINTS, THEME};
 use crate::edit::{Edit, Event};
+use crate::themes::Theme;
 
 const SKIP: [&str; 3] = ["Library", "node_modules", "target"];
 const MAX_DEPTH: usize = 5;
@@ -22,6 +23,7 @@ pub struct Picker {
     pub list: Rect,
     pub keys: Vec<(Rect, KeyCode)>,
     pub hints: bool,
+    pub theme: Theme,
     pub done: Option<Option<PathBuf>>,
     rx: Option<Receiver<String>>,
 }
@@ -30,6 +32,7 @@ impl Picker {
     pub fn new(root: PathBuf) -> Self {
         let (tx, rx) = mpsc::channel();
         let dir = root.clone();
+        let config = Config::load();
         std::thread::spawn(move || scan(&dir, &tx));
         Picker {
             root,
@@ -40,7 +43,8 @@ impl Picker {
             top: 0,
             list: Rect::default(),
             keys: Vec::new(),
-            hints: Config::load().on(&HINTS),
+            hints: config.on(&HINTS),
+            theme: Theme::named(config.text(&THEME)),
             done: None,
             rx: Some(rx),
         }

@@ -60,6 +60,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     } else if let Some(palette) = &app.palette {
         draw_palette(f, palette, f.area(), &mut hits);
     }
+    app.theme.paint(f.buffer_mut(), hits.popup);
     app.hits = hits;
 }
 
@@ -107,10 +108,10 @@ fn draw_panel(f: &mut Frame, app: &App, view: View, area: Rect, hits: &mut Hits)
         _ => BLACK,
     };
     match view {
-        View::Status => draw_tree(f, &app.status, false, cursor, list, top, if app.search.is_some() { "no matches" } else { "clean" }),
+        View::Status => draw_tree(f, app, &app.status, false, cursor, list, top),
         View::Branches => draw_branches(f, app, cursor, list, top),
         View::Log => match &app.log.open {
-            Some(tree) => draw_tree(f, tree, true, cursor, list, top, "no file changes"),
+            Some(tree) => draw_tree(f, app, tree, true, cursor, list, top),
             None => draw_commits(f, app, cursor, list, top),
         },
         View::Github => draw_list(f, app, cursor, list, top),

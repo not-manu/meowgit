@@ -11,15 +11,18 @@ mod github;
 mod graph;
 mod highlight;
 mod history;
+mod icons;
 mod palette;
 mod picker;
 mod popup;
 mod search;
 mod theme;
+mod themes;
 mod tree;
 mod ui;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -27,6 +30,7 @@ use crossterm::event::{self, Event, KeyEventKind};
 use crossterm::execute;
 use crossterm::style::Print;
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen, enable_raw_mode};
+use ratatui::style::Color;
 use ratatui::{DefaultTerminal, Frame};
 
 use app::App;
@@ -35,6 +39,7 @@ use picker::Picker;
 
 const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1006h";
 const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1000l";
+static CURSOR_TINTED: AtomicBool = AtomicBool::new(false);
 
 fn main() -> Result<()> {
     let mut terminal = ratatui::init();
@@ -50,7 +55,19 @@ fn main() -> Result<()> {
     result
 }
 
+fn tint_cursor(color: Option<Color>) -> std::io::Result<()> {
+    let tinted = CURSOR_TINTED.swap(color.is_some(), Ordering::Relaxed);
+    match color {
+        Some(color) => execute!(std::io::stdout(), Print(format!("\x1b]12;{color}\x07"))),
+        None if tinted => execute!(std::io::stdout(), Print("\x1b]112\x07")),
+        None => Ok(()),
+    }
+}
+
 fn report(on: bool) -> std::io::Result<()> {
+    if !on {
+        tint_cursor(None)?;
+    }
     match on {
         true => execute!(std::io::stdout(), event::EnableFocusChange, Print(MOUSE_ON)),
         false => execute!(std::io::stdout(), event::DisableFocusChange, Print(MOUSE_OFF)),
@@ -92,6 +109,7 @@ fn draw(terminal: &mut DefaultTerminal, render: impl FnOnce(&mut Frame)) -> Resu
 
 fn pick(terminal: &mut DefaultTerminal) -> Result<Option<PathBuf>> {
     let mut picker = Picker::new(std::env::current_dir()?);
+    tint_cursor(picker.theme.cursor)?;
     let once = once();
     loop {
         picker.poll();
@@ -115,8 +133,13 @@ fn pick(terminal: &mut DefaultTerminal) -> Result<Option<PathBuf>> {
 fn run(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
     let once = once();
     let mut requested = false;
+    let mut cursor = None;
     while !app.quit {
         app.sync_diff();
+        if cursor != app.theme.cursor {
+            cursor = app.theme.cursor;
+            tint_cursor(cursor)?;
+        }
         draw(terminal, |f| ui::draw(f, app))?;
         if app.finish_loading() {
             continue;
@@ -154,6 +177,7 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
         app.poll_job();
         if std::mem::take(&mut app.github.login) {
             let done = outside(terminal, gh::login)?.is_ok_and(|status| status.success());
+            cursor = None;
             app.avatars.start_over();
             app.github.retry();
             app.refresh();

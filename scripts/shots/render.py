@@ -23,6 +23,7 @@ FACES = {
 }
 FALLBACK = [
     Path("/System/Library/Fonts/Menlo.ttc"),
+    home / "Library/Fonts/JetBrainsMonoNLNerdFont-Regular.ttf",
     Path("/System/Library/Fonts/Apple Symbols.ttf"),
     Path("/System/Library/Fonts/Supplemental/Arial Unicode.ttf"),
 ]
@@ -166,12 +167,14 @@ def render(grid, out):
     img = Image.new("RGB", (cols * CW, rows * CH), BG)
     draw = ImageDraw.Draw(img)
     for y, row in enumerate(grid):
+        for x, (_, _, bg, _, _) in enumerate(row):
+            if bg != BG:
+                draw.rectangle([x * CW, y * CH, (x + 1) * CW - 1, (y + 1) * CH - 1], fill=bg)
+    for y, row in enumerate(grid):
         for x, (ch, fg, bg, bold, width) in enumerate(row):
             if width == 0:
                 continue
             px, py = x * CW, y * CH
-            if bg != BG:
-                draw.rectangle([px, py, px + CW * width - 1, py + CH - 1], fill=bg)
             if ch in BOX or ch in ROUND:
                 box(draw, ch, px, py, fg)
             elif ch in BLOCKS:

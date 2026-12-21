@@ -81,5 +81,6 @@ pub fn draw_picker(f: &mut Frame, picker: &mut Picker) {
     if let Some(x) = cursor {
         f.set_cursor_position((status.x + 1 + x, status.y));
     }
+    picker.theme.paint(f.buffer_mut(), None);
     (picker.top, picker.list, picker.keys) = (top, list, keys);
 }

@@ -7,8 +7,10 @@ use ratatui::widgets::Paragraph;
 use super::github::state_glyph;
 use super::{spans_width, spinner};
 use crate::app::App;
+use crate::config::ICONS;
 use crate::format::ago;
 use crate::git::{Change, Commit, Kind, Sync};
+use crate::icons;
 use crate::theme::{self, *};
 use crate::tree::{Row, TreeView};
 
@@ -16,40 +18,43 @@ pub(super) fn row_width(row: &Row) -> usize {
     row.depth * 2 + 4 + row.name.chars().count() + 3
 }
 
-pub(super) fn draw_tree(f: &mut Frame, tree: &TreeView, commit: bool, cursor: Color, area: Rect, top: usize, empty: &str) {
+pub(super) fn draw_tree(f: &mut Frame, app: &App, tree: &TreeView, commit: bool, cursor: Color, area: Rect, top: usize) {
     if tree.rows.is_empty() {
+        let empty = if commit { "no file changes" } else if app.search.is_some() { "no matches" } else { "clean" };
         f.render_widget(Paragraph::new(Line::styled(format!("  {empty}"), Style::new().fg(TX2))), area);
         return;
     }
     let height = area.height as usize;
+    let icons = app.config.on(&ICONS);
     let lines: Vec<Line> = tree.rows[top..]
         .iter()
         .take(height)
         .enumerate()
         .map(|(i, row)| {
-            let line = tree_line(row, &tree.changes, commit, area.width as usize);
+            let line = tree_line(row, &tree.changes, commit, icons, area.width as usize);
             if top + i == tree.sel { line.style(Style::new().bg(cursor)) } else { line }
         })
         .collect();
     f.render_widget(Paragraph::new(lines), area);
 }
 
-fn tree_line<'a>(row: &'a Row, changes: &[Change], commit: bool, width: usize) -> Line<'a> {
+fn tree_line<'a>(row: &'a Row, changes: &[Change], commit: bool, icons: bool, width: usize) -> Line<'a> {
     let mut spans = vec![Span::raw("  ")];
     for level in 0..row.depth {
         spans.push(if level == 0 { Span::raw("  ") } else { Span::styled("│ ", Style::new().fg(UI)) });
     }
     let Some(i) = row.change else {
         let staged = if commit { None } else { stage_color(changes.iter().filter(|c| row.contains(&c.path))) };
-        let (marker, marker_fg) = if row.expanded { ("- ", BLUE) } else { ("+ ", GREY) };
+        let (marker, marker_fg) = if row.expanded { ('-', BLUE) } else { ('+', GREY) };
+        let marker = if icons { icons::folder(row.expanded) } else { marker };
         let name = Style::new().fg(staged.unwrap_or(BLUE));
         let name = if row.expanded { name.add_modifier(Modifier::BOLD) } else { name };
-        spans.push(Span::styled(marker, Style::new().fg(staged.unwrap_or(marker_fg))));
+        spans.push(Span::styled(format!("{marker} "), Style::new().fg(staged.unwrap_or(marker_fg))));
         spans.push(Span::styled(row.name.as_str(), name));
         return Line::from(spans);
     };
     let change = &changes[i];
-    spans.push(Span::raw("  "));
+    spans.push(if icons { icon_span(&row.name) } else { Span::raw("  ") });
     let staged = if commit { None } else { stage_color(std::iter::once(change)) };
     match (staged, theme::ext_span(&row.name)) {
         (None, Some((start, ext_fg))) => {
@@ -80,6 +85,10 @@ fn tree_line<'a>(row: &'a Row, changes: &[Change], commit: bool, width: usize) -
     spans.push(Span::styled(x.to_string(), Style::new().fg(x_fg)));
     spans.push(Span::styled(y.to_string(), Style::new().fg(y_fg)));
     Line::from(spans)
+}
+
+pub(super) fn icon_span(name: &str) -> Span<'static> {
+    Span::styled(format!("{} ", icons::file(name)), Style::new().fg(theme::ext_span(name).map_or(TX2, |(_, color)| color)))
 }
 
 fn commit_color(kind: Kind) -> Color {

@@ -1,8 +1,9 @@
 use crossterm::event::{KeyCode, KeyEvent};
 
 use super::{App, View};
-use crate::config::{self, Setting, Value};
+use crate::config::{self, Setting, THEME, Value};
 use crate::palette::{Command, Do, Outcome, Page, Palette};
+use crate::themes::{self, Theme};
 
 impl App {
     pub(super) fn palette_key(&mut self, key: KeyEvent) {
@@ -49,6 +50,16 @@ impl App {
             }
             Do::Settings => self.open_page(Page::new("settings", self.settings())),
             Do::Toggle(setting) => self.toggle(setting),
+            Do::Themes => self.open_page(self.themes()),
+            Do::ShowTheme(name) => self.theme = Theme::named(&name),
+            Do::SaveTheme(name) => {
+                self.save_setting(&THEME, Value::Text(name.into()));
+                if let Some(p) = self.palette.as_mut() {
+                    p.page.cancel = None;
+                    let outcome = p.back();
+                    self.palette_outcome(outcome);
+                }
+            }
         }
     }
 
@@ -62,19 +73,38 @@ impl App {
     fn settings(&self) -> Vec<Command> {
         config::ALL
             .into_iter()
-            .map(|s| Command { note: s.label, value: self.config.get(s).shown(), ..Command::new("", s.key, Do::Toggle(s)) })
+            .map(|s| (s, if s.key == THEME.key { Do::Themes } else { Do::Toggle(s) }))
+            .map(|(s, run)| Command { note: s.label, value: self.config.get(s).shown(), ..Command::new("", s.key, run) })
             .collect()
+    }
+
+    fn themes(&self) -> Page {
+        let current = self.config.text(&THEME);
+        let row = |(name, note): (&'static str, &'static str)| Command {
+            note,
+            value: if name == current { "current".into() } else { String::new() },
+            preview: Some(Do::ShowTheme(name.into())),
+            ..Command::new("", name, Do::SaveTheme(name))
+        };
+        let sel = themes::all().position(|(name, _)| name == current).unwrap_or(0);
+        Page { sel, cancel: Some(Do::ShowTheme(current.into())), ..Page::new("theme", themes::all().map(row).collect()) }
     }
 
     fn toggle(&mut self, setting: &'static Setting) {
         let Value::Bool(on) = *self.config.get(setting) else { return };
-        if let Err(e) = self.config.set(setting, Value::Bool(!on)) {
+        self.save_setting(setting, Value::Bool(!on));
+    }
+
+    fn save_setting(&mut self, setting: &'static Setting, value: Value) {
+        if let Err(e) = self.config.set(setting, value) {
             self.error = Some(e);
         }
         self.apply_config();
         for c in self.palette.iter_mut().flat_map(Palette::commands_mut) {
-            if let Do::Toggle(s) = c.run {
-                c.value = self.config.get(s).shown();
+            match c.run {
+                Do::Toggle(s) => c.value = self.config.get(s).shown(),
+                Do::Themes => c.value = self.config.get(&THEME).shown(),
+                _ => {}
             }
         }
     }

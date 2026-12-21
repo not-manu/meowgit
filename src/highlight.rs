@@ -123,11 +123,11 @@ impl Lang {
 }
 
 const fn fg(color: ratatui::style::Color) -> Style {
-    Style::new().fg(color)
+    Style::new().fg(color).add_modifier(CODE)
 }
 
 const fn bold(color: ratatui::style::Color) -> Style {
-    Style::new().fg(color).add_modifier(Modifier::BOLD)
+    fg(color).add_modifier(Modifier::BOLD)
 }
 
 const CAPTURES: &[(&str, Style)] = &[

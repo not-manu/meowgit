@@ -23,6 +23,7 @@ use crate::popup::Popup;
 use crate::edit::Event;
 use crate::palette::{Do, Page, Palette};
 use crate::search::Search;
+use crate::themes::Theme;
 use crate::tree::{Nav, TreeView};
 use self::history::History;
 
@@ -112,6 +113,7 @@ pub struct App {
     all_changes: Vec<Change>,
     pub github: Github,
     pub config: Config,
+    pub theme: Theme,
     pub tags: std::collections::HashMap<gix::ObjectId, Vec<String>>,
     pub focus: Focus,
     pub diff: Vec<DiffLine>,
@@ -180,6 +182,7 @@ impl App {
             pending_g: false,
             error: config.problem.clone(),
             config,
+            theme: Theme::default(),
             popup: None,
             palette: None,
             job: None,
@@ -485,6 +488,7 @@ impl App {
 
     fn apply_config(&mut self) {
         self.avatars.set_enabled(self.config.on(&config::AVATARS));
+        self.theme = Theme::named(self.config.text(&config::THEME));
         self.request_avatars();
     }
 

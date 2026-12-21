@@ -1,13 +1,15 @@
 # Style
 
 mg should look like the rest of Manu's setup (nvim-lean, tmux, lazygit fork, eza,
-starship): minimal, hacker-y, Flexoki, no icons. When in doubt, look at how those do
+starship): minimal, hacker-y, Flexoki. When in doubt, look at how those do
 it in `~/.dotfiles/config`.
 
 ## Rules
 
 - **No icons, no nerd-font glyphs.** Plain ASCII for meaning: `+ - > * ~ = ^ v @ ->`.
-  The one exception is the scrollbar (below).
+  Two exceptions: the scrollbar (below), and the `icons` setting, which puts Nerd Font
+  icons on file rows, folder rows and file headings (`src/icons.rs`). Nothing else may
+  use them, and with the setting off everything has to work without them.
 - **No frame lines.** No rounded or box borders around panels. Separate areas with
   spacing and background blocks, not lines. Lazygit runs with `border: hidden`; tmux
   pane separators are blank spaces.
@@ -21,7 +23,8 @@ it in `~/.dotfiles/config`.
 
 ## Palette (Flexoki dark)
 
-Source of truth: `~/.dotfiles/config/nvim-lean/colors/flexoki.lua`.
+This is the default theme. Source of truth:
+`~/.dotfiles/config/nvim-lean/colors/flexoki.lua`.
 
 | role                         | hex       |
 | ---------------------------- | --------- |
@@ -40,11 +43,45 @@ Draw on the terminal's default background (don't paint `#100F0F` over everything
 mg inherits whatever the popup or terminal uses. Only paint backgrounds for blocks,
 selection and modals.
 
+## Themes
+
+- Drawing code only uses the constants in `src/theme.rs`. They are the default theme and
+  also the names of the roles, so never check the theme while drawing.
+- `src/themes.rs` recolors the finished frame for every other theme, which is why the
+  list can preview live. The default theme skips this step.
+- A theme is two backgrounds, three text colors, eight accents and eight code colors,
+  all from its official palette. Popups, selection, diff backgrounds, buttons and tags
+  are blended from those. Colors that are hard to read on them are made darker or
+  lighter until they aren't, and a test checks the contrast of every theme.
+- Code highlighting carries the `CODE` marker, so a theme can color a keyword
+  differently from a staged file even though both are `GREEN` in Flexoki.
+- A new constant in `src/theme.rs` also needs a color in `Palette::theme` and in
+  `terminal`. A test fails if it has none.
+- `terminal` only uses the terminal's own 16 colors and default background, and has to
+  work on dark and light ones. Selected rows and changed words are reversed.
+
+| theme       | palette taken from |
+| ----------- | ------------------ |
+| flexoki     | `kepano/flexoki` README |
+| catppuccin  | `catppuccin/palette` palette.json |
+| gruvbox     | `morhetz/gruvbox` colors/gruvbox.vim |
+| tokyo-night | `folke/tokyonight.nvim` colors/storm.lua, night.lua |
+| nord        | `nordtheme/nord` src/nord.css, `nordtheme/vim` for the comment gray |
+| dracula     | `dracula/visual-studio-code` src/dracula.yml |
+| rose-pine   | `rose-pine/neovim` palette.lua |
+| kanagawa    | `rebelot/kanagawa.nvim` colors.lua, themes.lua (wave) |
+| everforest  | `sainnhe/everforest` autoload/everforest.vim (medium) |
+| github      | `@primer/primitives` 11.10.1, dark.css and light.css |
+
+Nord has no background darker than `#2E3440`, so its left column is that color, 15%
+darker.
+
 ## Red, yellow and green are reserved for git
 
 Red, yellow and green mean git state everywhere (deleted/conflict, modified,
 added/untracked), in nvim-tree, mini.diff, lazygit and starship. Nothing else may use
-those hues, including file extension colors.
+those hues, including file extension colors. This holds in every theme. Code
+highlighting is the only exception.
 
 `src/theme.rs` currently breaks this: rust, javascript, html, svelte, swift, ruby,
 vue, bash and zig use red/yellow/green brand colors, which makes those files look like
@@ -63,7 +100,9 @@ checking it in a test, beats copying it by hand.
   name stays in the normal text color.
 - Dotfiles (`.gitignore`, `.env`) are plain `#878580`.
 - Directories: a gray `+` (collapsed) or blue `-` (expanded) before the name, like
-  nvim-tree and eza; the name itself in blue with a blue trailing `/`.
+  nvim-tree and eza; the name itself in blue with a blue trailing `/`. With icons on, a
+  closed or open folder icon takes the place of the `+` or `-` in the same colors, and
+  file icons sit in that same column, so names never move.
 - Git status as a single letter before or after the name: `M A D R ? U`, in the git
   colors. Renames as `old -> new`.
 

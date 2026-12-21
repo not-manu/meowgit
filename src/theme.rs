@@ -1,5 +1,6 @@
-use ratatui::style::Color;
+use ratatui::style::{Color, Modifier};
 
+pub const CODE: Modifier = Modifier::from_bits_retain(1 << 15);
 
 const fn hex(v: u32) -> Color {
     Color::Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
@@ -40,6 +41,10 @@ const AUTHORS: [u32; 10] =
 
 pub fn lane_color(lane: usize) -> Color {
     hex(AUTHORS[lane % AUTHORS.len()])
+}
+
+pub fn extension_colors() -> impl Iterator<Item = Color> {
+    COLORS.iter().map(|&(_, color)| hex(color))
 }
 
 pub fn author_color(name: &str) -> Color {
@@ -154,6 +159,11 @@ pub fn ext_span(name: &str) -> Option<(usize, Color)> {
         .or_else(|| name.starts_with('.').then_some("text"))?;
     let color = COLORS.iter().find(|(k, _)| *k == key)?.1;
     Some((ext_start.unwrap_or(0), hex(color)))
+}
+
+#[cfg(test)]
+pub fn coloured_names() -> impl Iterator<Item = String> {
+    BY_EXT.iter().map(|(ext, _)| format!("a.{ext}")).chain(BY_NAME.iter().map(|(name, _)| name.to_string()))
 }
 
 #[cfg(test)]
