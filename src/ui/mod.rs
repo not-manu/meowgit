@@ -5,8 +5,10 @@ mod diff;
 mod github;
 mod input;
 mod lists;
+mod logs;
 mod overlay;
 mod picker;
+mod threads;
 
 use crossterm::event::KeyCode;
 use ratatui::Frame;
@@ -24,6 +26,7 @@ use self::overlay::{draw_palette, draw_popup};
 use crate::app::{App, Focus, Hits, PanelHit, View};
 use crate::theme::*;
 
+pub use logs::{height as log_height, room as log_room};
 pub use picker::draw_picker;
 
 fn layout(f: &mut Frame, widest: usize) -> [Rect; 3] {
@@ -45,6 +48,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let widest = app.status.rows.iter().map(row_width).max().unwrap_or(0);
     let [inner, diff, status] = layout(f, widest);
     app.page = diff.height.saturating_sub(1) as usize;
+    app.lay_out_github(diff.width);
     let views = app.views();
     let weight = |v: &View| Constraint::Fill(if matches!(v, View::Branches | View::Github) { 1 } else { 2 });
     let panels = Layout::vertical(views.iter().map(weight)).split(inner);
@@ -56,7 +60,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     draw_hints(f, app, status, &mut hits);
     if let Some(popup) = &app.popup {
         hits.keys.clear();
-        draw_popup(f, popup, app.error.as_deref(), f.area(), &mut hits);
+        hits.spots.clear();
+        draw_popup(f, app, popup, app.error.as_deref(), f.area(), &mut hits);
     } else if let Some(palette) = &app.palette {
         draw_palette(f, palette, f.area(), &mut hits);
     }
@@ -85,14 +90,22 @@ fn draw_panel(f: &mut Frame, app: &App, view: View, area: Rect, hits: &mut Hits)
     if view == View::Github {
         title.extend(tab_spans(app, area.x + spans_width(&title) as u16, area.y, hits));
     }
-    let count = if len > 0 { format!("  {} of {len}", sel + 1) } else { String::new() };
+    let loading = app.loading(view);
     if let Some(history) = app.histories.last().filter(|_| view == View::Log && app.log.open.is_none()) {
         let room = (area.width as usize).saturating_sub(spans_width(&title) + format!("  {len} of {len}").len().max(12) + 7);
         title.push(Span::styled(short_path(&history.path, room), Style::new().fg(TX2)));
     }
-    title.push(Span::styled(count, Style::new().fg(TX3)));
+    if len > 0 {
+        let count = match github::counter(&app.github).filter(|_| view == View::Github) {
+            Some(problem) => Span::styled(format!("  {problem}"), Style::new().fg(TX2)),
+            None if spans_width(&title) + 6 + 2 * len.to_string().len() < area.width as usize => Span::styled(format!("  {} of {len}", sel + 1), Style::new().fg(TX3)),
+            None => Span::styled(format!("  {}/{len}", sel + 1), Style::new().fg(TX3)),
+        };
+        let room = (area.width as usize).saturating_sub(if loading { 7 } else { 1 });
+        title.extend(Some(count).filter(|c| spans_width(&title) + c.width() <= room));
+    }
     f.render_widget(Paragraph::new(Line::from(title)), Rect { height: 1, ..area });
-    if app.loading(view) {
+    if loading {
         let dots = Paragraph::new(Line::styled(spinner(), Style::new().fg(TX2))).alignment(Alignment::Right);
         f.render_widget(dots, Rect { x: area.x + 1, width: area.width.saturating_sub(4), height: 1, ..area });
     }
@@ -121,7 +134,7 @@ fn draw_panel(f: &mut Frame, app: &App, view: View, area: Rect, hits: &mut Hits)
 
 fn draw_main(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
     let (name, title) = match app.view {
-        View::Github => ("github", String::new()),
+        View::Github => ("github", github::title(app, area.width.saturating_sub(12) as usize)),
         _ => ("diff", diff::title(app)),
     };
     f.render_widget(Paragraph::new(Line::styled(title, Style::new().fg(TX2))), Rect { height: 1, ..area });
@@ -161,6 +174,13 @@ fn button() -> Style {
     Style::new().fg(PAPER).bg(BUTTON).bold()
 }
 
+fn draw_rows(f: &mut Frame, lines: Vec<Line>, area: Rect) {
+    for (y, line) in (area.y..area.bottom()).zip(&lines) {
+        f.buffer_mut().set_style(Rect { y, height: 1, ..area }, line.style);
+    }
+    f.render_widget(Paragraph::new(lines), area);
+}
+
 fn window(sel: usize, len: usize, height: usize) -> usize {
     if sel < height { 0 } else { sel.saturating_sub(height / 2).min(len.saturating_sub(height)) }
 }
@@ -178,8 +198,8 @@ fn spinner() -> &'static str {
     FRAMES[(millis() / 180) as usize % FRAMES.len()]
 }
 
-fn pulse() -> char {
-    if (millis() / 360).is_multiple_of(2) { '●' } else { '∙' }
+fn pulse() -> &'static str {
+    if (millis() / 360).is_multiple_of(2) { "●" } else { "∙" }
 }
 
 #[cfg(test)]

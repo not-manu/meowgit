@@ -211,7 +211,10 @@ impl App {
         self.set_overview(overview);
         self.swap_log();
         self.refresh_history();
-        self.load_diff();
+        match self.view {
+            View::Github => self.reload_keep(),
+            _ => self.load_diff(),
+        }
     }
 
     pub fn finish_loading(&mut self) -> bool {
@@ -317,6 +320,7 @@ impl App {
         }
         self.focus = Focus::List;
         self.cursor.from = None;
+        self.close_log();
         if self.view != view {
             self.view = view;
             self.load_diff();
@@ -663,6 +667,7 @@ impl App {
         match self.focus {
             Focus::List => self.select(self.list_sel().saturating_add_signed(delta)),
             Focus::Diff if self.selecting() => self.extend(delta),
+            Focus::Diff if self.on_steps() => self.step_by(delta),
             Focus::Diff => self.scroll_by(delta),
         }
     }
@@ -680,11 +685,12 @@ impl App {
         match self.focus {
             Focus::List => self.select(if end { self.list_len().saturating_sub(1) } else { 0 }),
             Focus::Diff if self.selecting() => self.extend(if end { isize::MAX } else { isize::MIN }),
+            Focus::Diff if self.on_steps() => self.step_by(if end { isize::MAX } else { isize::MIN }),
             Focus::Diff => {
                 if end {
                     self.more_branch_log();
                 }
-                self.scroll = if end { self.main_len().saturating_sub(self.page) } else { 0 };
+                self.scroll = if end { self.last_page() } else { 0 };
                 match (self.view, end) {
                     (View::Status, true) => self.last_hunk(),
                     (View::Status, false) => self.first_hunk(),
@@ -719,8 +725,7 @@ impl App {
 
     fn open(&mut self) {
         if self.view == View::Github {
-            self.focus = Focus::Diff;
-            return;
+            return self.open_github();
         }
         if self.view == View::Log && self.log.open.is_none() {
             if self.log.selected().is_some() {
@@ -898,15 +903,10 @@ impl App {
         self.poll_index(false);
         self.poll_history();
         self.tick_cat();
-        if self.github.poll() {
+        if self.poll_github() {
             self.rendered.clear();
             let commit = self.log.selected().filter(|_| self.log.open.is_none()).map(|c| c.id);
-            let shows = match self.view {
-                View::Github => true,
-                View::Log => commit.is_some_and(|id| self.github.ci.for_commit(&id).next().is_some()),
-                _ => false,
-            };
-            if shows {
+            if self.view == View::Log && commit.is_some_and(|id| self.github.ci.for_commit(&id).next().is_some()) {
                 self.reload_keep();
             }
         }
@@ -948,6 +948,9 @@ impl App {
         if self.search.as_ref().is_some_and(|s| s.typing) {
             return self.search_key(key);
         }
+        if self.finding() {
+            return self.find_key(key);
+        }
         let on_commit = self.on_commit();
         match key.code {
             KeyCode::Char('c') if ctrl => self.quit = true,
@@ -960,6 +963,7 @@ impl App {
             KeyCode::Char('u') if ctrl => self.move_by(-half),
             KeyCode::Char('e') if ctrl => self.scroll_by(1),
             KeyCode::Char('y') if ctrl => self.scroll_by(-1),
+            KeyCode::Char('q') if self.github.sending().is_some() => self.error = Some("still sending your reply, ctrl-c quits anyway".into()),
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Char('?') => self.palette = Some(Palette::new(Page::new("commands", self.commands()))),
             KeyCode::Char(',') => self.run(Do::Settings),
@@ -975,7 +979,7 @@ impl App {
             KeyCode::Char('2') => self.switch(View::Branches),
             KeyCode::Char('3') => self.switch(View::Log),
             KeyCode::Char('4') => self.switch(View::Github),
-            KeyCode::Char('o') => self.open_run(),
+            KeyCode::Char('o') => self.browse(),
             KeyCode::Char('H') => self.open_history(),
             KeyCode::Tab => self.cycle(true),
             KeyCode::BackTab => self.cycle(false),

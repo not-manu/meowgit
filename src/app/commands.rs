@@ -48,6 +48,7 @@ impl App {
                 self.palette = None;
                 self.open_tab(tab);
             }
+            Do::Step(row) => self.click_step(row),
             Do::Settings => self.open_page(Page::new("settings", self.settings())),
             Do::Toggle(setting) => self.toggle(setting),
             Do::Themes => self.open_page(self.themes()),

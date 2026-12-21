@@ -13,6 +13,7 @@ pub enum Do {
     ShowTheme(String),
     SaveTheme(&'static str),
     Tab(Tab),
+    Step(usize),
 }
 
 pub struct Command {

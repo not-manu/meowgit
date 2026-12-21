@@ -2,6 +2,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::edit::{Edit, Event};
 use crate::git::{Change, Patch};
+use crate::github::Reply;
 
 #[derive(Clone)]
 pub enum Action {
@@ -10,6 +11,7 @@ pub enum Action {
     Commit,
     Reword { id: gix::ObjectId, body: String },
     Drop { id: gix::ObjectId, parent: gix::ObjectId },
+    Reply(Reply),
 }
 
 impl Action {
@@ -19,6 +21,7 @@ impl Action {
             Action::Commit => "commit",
             Action::Reword { .. } => "reword",
             Action::Drop { .. } => "drop",
+            Action::Reply(_) => "send",
         }
     }
 }

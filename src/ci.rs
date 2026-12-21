@@ -4,11 +4,13 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use gix::ObjectId;
+use unicode_width::UnicodeWidthStr;
 
 use crate::format::ago;
 use crate::gh::{self, Fetch, Trouble};
+use crate::text::{fit, prefix};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum State {
     Success,
     Failure,
@@ -63,6 +65,7 @@ pub struct Run {
     pub title: String,
 }
 
+#[derive(Clone)]
 pub struct Step {
     pub name: String,
     pub state: State,
@@ -71,14 +74,22 @@ pub struct Step {
 }
 
 pub struct Job {
+    pub id: u64,
     pub step: Step,
     pub steps: Vec<Step>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Place {
+    pub job: u64,
+    pub step: Option<usize>,
 }
 
 pub struct Row {
     pub depth: usize,
     pub step: Step,
     pub extra: String,
+    pub place: Option<Place>,
 }
 
 pub struct Ci {
@@ -98,7 +109,7 @@ pub struct Ci {
 }
 
 const RUNS_JQ: &str = r#".[] | [.databaseId, .headSha, .status, .conclusion, .workflowName, .event, .headBranch, (.createdAt|fromdateiso8601? // 0), (.startedAt|fromdateiso8601? // 0), (.updatedAt|fromdateiso8601? // 0), .displayTitle] | @tsv"#;
-const JOBS_JQ: &str = r#".jobs[] | (["J", .name, .status, .conclusion, (.startedAt|fromdateiso8601? // 0), (.completedAt|fromdateiso8601? // 0)] | @tsv), (.steps[] | ["S", .name, .status, .conclusion, (.startedAt|fromdateiso8601? // 0), (.completedAt|fromdateiso8601? // 0)] | @tsv)"#;
+const JOBS_JQ: &str = r#".jobs[] | (["J", .name, .status, .conclusion, (.startedAt|fromdateiso8601? // 0), (.completedAt|fromdateiso8601? // 0), .databaseId] | @tsv), (.steps[] | ["S", .name, .status, .conclusion, (.startedAt|fromdateiso8601? // 0), (.completedAt|fromdateiso8601? // 0)] | @tsv)"#;
 
 impl Ci {
     pub fn new(slug: Option<String>, dir: PathBuf) -> Self {
@@ -142,7 +153,7 @@ impl Ci {
     }
 
     fn watching(&self) -> bool {
-        if matches!(self.trouble, Some(Trouble::Missing | Trouble::LoggedOut)) {
+        if self.trouble.as_ref().is_some_and(Trouble::blocks) {
             return false;
         }
         self.runs.iter().any(|r| r.state.active()) || self.watch.is_some_and(|t| t.elapsed() < Duration::from_secs(120))
@@ -172,23 +183,30 @@ impl Ci {
         self.runs_rx = Some(gh::fetch(vec!["run".into(), "list".into(), "-R".into(), slug, "-L".into(), "100".into(), "--json".into(), fields.into(), "--jq".into(), RUNS_JQ.into()]));
     }
 
-    pub fn jobs(&mut self, run: u64) -> Option<&[Job]> {
-        let fresh = self.jobs.contains_key(&run) && !self.stale.contains(&run);
+    pub fn jobs(&mut self, run: u64, ids: bool) -> Option<&[Job]> {
+        let complete = |jobs: &Vec<Job>| !ids || jobs.iter().all(|j| j.id > 0);
+        let fresh = self.jobs.get(&run).is_some_and(complete) && !self.stale.contains(&run);
         if !fresh && !self.jobs_rx.contains_key(&run) && !self.jobs_failed.contains(&run) {
             self.stale.remove(&run);
-            match self.cache_path(run).and_then(|p| std::fs::read_to_string(p).ok()) {
-                Some(text) => {
-                    self.jobs.insert(run, parse_jobs(&text));
-                }
-                None => {
-                    if let Some(slug) = self.slug.clone() {
-                        let args = vec!["run".into(), "view".into(), run.to_string(), "-R".into(), slug, "--json".into(), "jobs".into(), "--jq".into(), JOBS_JQ.into()];
-                        self.jobs_rx.insert(run, gh::fetch(args));
-                    }
-                }
+            let cached = self.cache_path(run).and_then(|p| std::fs::read_to_string(p).ok()).map(|text| parse_jobs(&text));
+            let fetch = !cached.as_ref().is_some_and(complete);
+            if let Some(jobs) = cached {
+                self.jobs.insert(run, jobs);
+            }
+            if fetch && let Some(slug) = self.slug.clone() {
+                let args = vec!["run".into(), "view".into(), run.to_string(), "-R".into(), slug, "--json".into(), "jobs".into(), "--jq".into(), JOBS_JQ.into()];
+                self.jobs_rx.insert(run, gh::fetch(args));
             }
         }
         self.jobs.get(&run).map(Vec::as_slice)
+    }
+
+    pub fn job(&self, run: u64, id: u64) -> Option<&Job> {
+        self.jobs.get(&run)?.iter().find(|j| j.id == id)
+    }
+
+    pub fn jobs_failed(&self, run: u64) -> bool {
+        self.jobs_failed.contains(&run)
     }
 
     pub fn poll(&mut self) -> bool {
@@ -196,6 +214,7 @@ impl Ci {
         match self.runs_rx.as_ref().map(Receiver::try_recv) {
             Some(Ok(result)) => {
                 self.runs_rx = None;
+                let result = result.and_then(|text| if text.trim().is_empty() || text.lines().any(|l| parse_run(l).is_some()) { Ok(text) } else { Err(Trouble::Failed(gh::UNREADABLE.into())) });
                 self.trouble = result.as_ref().err().cloned();
                 if let Ok(text) = result {
                     let _ = std::fs::write(self.dir.join("mg-ci"), &text);
@@ -216,7 +235,7 @@ impl Ci {
         for (run, text) in done {
             self.jobs_rx.remove(&run);
             changed = true;
-            let Some(text) = text else {
+            let Some(text) = text.filter(|t| t.trim().is_empty() || !parse_jobs(t).is_empty()) else {
                 self.jobs_failed.insert(run);
                 continue;
             };
@@ -237,8 +256,14 @@ impl Ci {
         gh::detach("gh", &["run", "view", &run.to_string(), "-R", slug, "--web"]);
     }
 
+    pub fn open_job(&self, job: u64) {
+        let Some(slug) = &self.slug else { return };
+        gh::detach("gh", &["run", "view", "--job", &job.to_string(), "-R", slug, "--web"]);
+    }
+
     pub fn rows(&mut self, runs: &[u64], all_steps: bool) -> Vec<Option<Row>> {
-        let row = |depth, state, started, completed, name: &str, extra: String| Some(Row { depth, step: Step { name: name.into(), state, started, completed }, extra });
+        let row = |depth, state, started, completed, name: &str, extra: String| Some(Row { depth, step: Step { name: name.into(), state, started, completed }, extra, place: None });
+        let placed = |depth, step: &Step, place: Place| Some(Row { depth, step: step.clone(), extra: String::new(), place: (place.job > 0).then_some(place) });
         let mut rows: Vec<Option<Row>> = Vec::new();
         for &id in runs {
             let Some(run) = self.runs.iter().find(|r| r.id == id) else { continue };
@@ -250,25 +275,29 @@ impl Ci {
             let end = if run.state.active() { 0 } else { run.updated };
             rows.push(row(0, run.state, run.started, end, &run.workflow, extra.join("  ·  ")));
             let failed = self.jobs_failed.contains(&id);
-            let Some(jobs) = self.jobs(id) else {
+            let Some(jobs) = self.jobs(id, all_steps) else {
                 rows.push(row(1, if failed { State::Skipped } else { State::Queued }, 0, 0, if failed { "couldn't load jobs" } else { "loading jobs" }, String::new()));
                 continue;
             };
+            if jobs.is_empty() && all_steps {
+                rows.push(row(1, State::Skipped, 0, 0, "no jobs ran", String::new()));
+            }
             for job in jobs {
                 if all_steps {
                     rows.push(None);
                 }
-                let s = &job.step;
-                rows.push(row(1, s.state, s.started, s.completed, &s.name, String::new()));
-                for s in job.steps.iter().filter(|s| all_steps || s.state == State::Failure) {
-                    rows.push(row(2, s.state, s.started, s.completed, &s.name, String::new()));
+                rows.push(placed(1, &job.step, Place { job: job.id, step: None }));
+                for (i, s) in job.steps.iter().enumerate().filter(|(_, s)| all_steps || s.state == State::Failure) {
+                    rows.push(placed(2, s, Place { job: job.id, step: Some(i) }));
                 }
             }
         }
-        let name = |r: &Row| -> String { r.step.name.chars().take(if r.depth == 0 { 40 } else { 56 - r.depth * 4 }).collect() };
-        let col = rows.iter().flatten().map(|r| r.depth * 4 + name(r).chars().count()).max().unwrap_or(0);
         for r in rows.iter_mut().flatten() {
-            r.step.name = format!("{:<w$}", name(r), w = col - r.depth * 4);
+            r.step.name.truncate(prefix(&r.step.name, if r.depth == 0 { 40 } else { 56 - r.depth * 4 }));
+        }
+        let col = rows.iter().flatten().map(|r| r.depth * 4 + r.step.name.width()).max().unwrap_or(0);
+        for r in rows.iter_mut().flatten() {
+            r.step.name = fit(&r.step.name, col - r.depth * 4);
         }
         rows
     }
@@ -338,10 +367,21 @@ fn parse_jobs(text: &str) -> Vec<Job> {
         };
         match (f[0], jobs.last_mut()) {
             ("S", Some(job)) => job.steps.push(step),
-            _ => jobs.push(Job { step, steps: Vec::new() }),
+            ("J", _) => jobs.push(Job { id: f.get(6).and_then(|id| id.parse().ok()).unwrap_or(0), step, steps: Vec::new() }),
+            _ => {}
         }
     }
     jobs
+}
+
+pub fn glyph(state: State) -> &'static str {
+    match state {
+        State::Success => "✓",
+        State::Failure => "✗",
+        State::Running => "●",
+        State::Queued => "○",
+        State::Cancelled | State::Skipped => "-",
+    }
 }
 
 pub fn duration(started: i64, completed: i64) -> String {
@@ -395,6 +435,30 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_answers_are_trouble_and_never_cached() {
+        let mut ci = ci("unreadable");
+        assert!(!arrive(&mut ci, Ok("{\"broken\": [")));
+        assert_eq!((ci.loaded, &ci.trouble), (false, &Some(Trouble::Failed(gh::UNREADABLE.into()))));
+        assert!(!ci.dir.join("mg-ci").exists());
+        std::fs::remove_dir_all(&ci.dir).unwrap();
+    }
+
+    #[test]
+    fn job_files_without_ids_are_shown_but_not_opened() {
+        let mut ci = ci("old-jobs");
+        ci.set_runs(&format!("7\t{}\tcompleted\tfailure\tci\tpush\tmain\t1\t2\t3\ttitle\n", "a".repeat(40)));
+        std::fs::create_dir_all(ci.dir.join("mg-ci-jobs")).unwrap();
+        let file = ci.cache_path(7).unwrap();
+        let places = |ci: &mut Ci| ci.rows(&[7], true).into_iter().flatten().map(|r| r.place).collect::<Vec<_>>();
+        std::fs::write(&file, "J\tbuild\tcompleted\tfailure\t1\t2\nS\ttest\tcompleted\tfailure\t1\t2\n").unwrap();
+        assert_eq!(places(&mut ci), [None, None, None]);
+        assert!(ci.jobs(7, false).is_some_and(|jobs| jobs.len() == 1 && jobs[0].steps.len() == 1));
+        std::fs::write(&file, "J\tbuild\tcompleted\tfailure\t1\t2\t70\nS\ttest\tcompleted\tfailure\t1\t2\n").unwrap();
+        assert_eq!(places(&mut ci), [None, Some(Place { job: 70, step: None }), Some(Place { job: 70, step: Some(0) })]);
+        std::fs::remove_dir_all(&ci.dir).unwrap();
+    }
+
+    #[test]
     fn rows_line_up_and_say_when_jobs_fail() {
         let mut ci = ci("rows");
         ci.set_runs(&format!("7\t{}\tcompleted\tfailure\tci\tpush\tmain\t1\t2\t3\ttitle\n", "a".repeat(40)));
@@ -404,6 +468,8 @@ mod tests {
         let some = |s: &str| Some(s.to_string());
         assert_eq!(names(ci.rows(&[7], true)), [some("ci                "), None, some("build         "), some("checkout  "), some("cargo test")]);
         assert_eq!(names(ci.rows(&[7], false)), [some("ci                "), some("build         "), some("cargo test")]);
+        ci.jobs.insert(7, parse_jobs("J\tbuild 🌈\tcompleted\tsuccess\t1\t2\t70\nS\t日本語\tcompleted\tsuccess\t1\t2\n"));
+        assert!(ci.rows(&[7], true).iter().flatten().all(|r| r.depth * 4 + r.step.name.width() == 14));
         ci.jobs.clear();
         ci.jobs_failed.insert(7);
         assert_eq!(names(ci.rows(&[7], false))[1], some("couldn't load jobs"));

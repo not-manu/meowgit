@@ -12,12 +12,16 @@ mod graph;
 mod highlight;
 mod history;
 mod icons;
+mod logs;
+mod markdown;
 mod palette;
 mod picker;
 mod popup;
 mod search;
+mod text;
 mod theme;
 mod themes;
+mod threads;
 mod tree;
 mod ui;
 
@@ -82,7 +86,7 @@ fn outside<T>(terminal: &mut DefaultTerminal, task: impl FnOnce() -> T) -> Resul
     enable_raw_mode()?;
     execute!(std::io::stdout(), EnterAlternateScreen)?;
     report(true)?;
-    terminal.clear()?;
+    terminal.resize(terminal.size()?.into())?;
     Ok(result)
 }
 

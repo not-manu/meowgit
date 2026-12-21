@@ -12,7 +12,8 @@ pub static HINTS: Setting = Setting { key: "hints", label: "show keys in the bot
 pub static AVATARS: Setting = Setting { key: "avatars", label: "profile pictures instead of letters", default: Value::Bool(true) };
 pub static ICONS: Setting = Setting { key: "icons", label: "file icons, needs a nerd font", default: Value::Bool(true) };
 pub static THEME: Setting = Setting { key: "theme", label: "colors", default: Value::Text(Cow::Borrowed(themes::DEFAULT)) };
-pub static ALL: [&Setting; 4] = [&THEME, &HINTS, &AVATARS, &ICONS];
+pub static SIGNATURE: Setting = Setting { key: "signature", label: "add \"sent with meowgit\" to replies", default: Value::Bool(false) };
+pub static ALL: [&Setting; 5] = [&THEME, &HINTS, &AVATARS, &ICONS, &SIGNATURE];
 
 pub struct Setting {
     pub key: &'static str,
