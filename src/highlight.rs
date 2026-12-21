@@ -270,6 +270,10 @@ impl Cache {
         self.done.get(&key)?.as_ref()
     }
 
+    pub fn ready(&self, key: u64) -> bool {
+        self.done.contains_key(&key)
+    }
+
     pub fn is_pending(&self) -> bool {
         !self.pending.is_empty()
     }

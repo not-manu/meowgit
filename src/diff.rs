@@ -22,6 +22,7 @@ pub enum LineKind {
     Info,
 }
 
+#[derive(Clone)]
 pub struct DiffLine {
     pub kind: LineKind,
     pub file: usize,

@@ -106,6 +106,7 @@ pub struct App {
     pub avatars: Avatars,
     github: Option<String>,
     hl_files: Vec<[Option<u64>; 2]>,
+    rendered: std::collections::HashMap<gix::ObjectId, Rendered>,
     pub scroll: usize,
     pub page: usize,
     pending_g: bool,
@@ -155,6 +156,7 @@ impl App {
             highlight: highlight::Cache::new(),
             avatars: Avatars::new(),
             hl_files: Vec::new(),
+            rendered: std::collections::HashMap::new(),
             scroll: 0,
             page: 20,
             pending_g: false,
@@ -303,13 +305,19 @@ impl App {
 
     pub fn sync_diff(&mut self) {
         match self.settling() {
-            Some(left) if !left.is_zero() => {
+            Some(left) if !left.is_zero() && self.rendered_commit().is_none() => {
                 if !std::mem::replace(&mut self.sketched, true) {
                     self.reload_diff(true);
                 }
             }
             _ => self.flush(),
         }
+    }
+
+    fn rendered_commit(&self) -> Option<&Rendered> {
+        let commit = self.log.selected().filter(|_| self.view == View::Log && self.log.open.is_none())?;
+        let ready = |hl: &Vec<[Option<u64>; 2]>| hl.iter().flatten().flatten().all(|&k| self.highlight.ready(k));
+        self.rendered.get(&commit.id).filter(|(_, hl)| ready(hl))
     }
 
     fn reload_diff(&mut self, sketch: bool) {
@@ -357,6 +365,10 @@ impl App {
                 self.push_section(None, section, Source::Commit, headers);
             }
             (View::Log, None) => {
+                if let Some((diff, hl)) = self.rendered_commit() {
+                    (self.diff, self.hl_files) = (diff.clone(), hl.clone());
+                    return;
+                }
                 let Some(commit) = self.log.selected() else { return };
                 let meta = format!("{}\u{1f}{}  ·  {}", commit.author, date(commit.time, commit.offset), ago(commit.time));
                 let mut lines = commit.message.lines();
@@ -392,6 +404,10 @@ impl App {
                 let files = if stats.len() == 1 { "1 file".to_string() } else { format!("{} files", stats.len()) };
                 block.push(stat(files, adds, dels, usize::MAX));
                 self.diff.splice(start..start, block);
+                if self.rendered.len() >= 64 {
+                    self.rendered.clear();
+                }
+                self.rendered.insert(id, (self.diff.clone(), self.hl_files.clone()));
             }
         }
     }
@@ -1028,6 +1044,7 @@ impl App {
         self.poll_index(false);
         self.tick_cat();
         if self.ci.poll() {
+            self.rendered.clear();
             if !self.views().contains(&self.view) {
                 self.switch(View::Log);
             }
@@ -1216,6 +1233,8 @@ impl App {
         }
     }
 }
+
+type Rendered = (Vec<DiffLine>, Vec<[Option<u64>; 2]>);
 
 const HIGHLIGHT_WAIT: Duration = Duration::from_millis(80);
 const SETTLE: Duration = Duration::from_millis(120);
