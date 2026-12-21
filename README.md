@@ -1,6 +1,8 @@
 ### meowgit
 
-The fastest Git TUI. Written in Rust, opens instantly.
+The fastest Git TUI. Built for humans and agents.
+
+Written in Rust, opens instantly.
 
 ![meowgit](docs/shots/demo-fbc45675.gif)
 
