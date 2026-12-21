@@ -10,6 +10,8 @@ install-path = "CARGO_HOME"
 hosting = "github"
 install-updater = false
 allow-dirty = ["ci"]
-npm-scope = "@not-manu"
 publish-jobs = ["./publish-npm"]
 github-custom-job-permissions = { "publish-npm" = { id-token = "write", contents = "read" } }
+
+[dist.bin-aliases]
+mg = ["meowgit"]

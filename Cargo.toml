@@ -1,9 +1,13 @@
 [package]
-name = "mg"
+name = "meowgit"
 version = "0.3.10"
 edition = "2024"
-description = "A git TUI in Rust that opens instantly"
-repository = "https://github.com/not-manu/mg"
+description = "The fastest Git TUI"
+repository = "https://github.com/not-manu/meowgit"
+
+[[bin]]
+name = "mg"
+path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0.105"

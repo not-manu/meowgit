@@ -1582,7 +1582,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "mg"
+name = "meowgit"
 version = "0.3.10"
 dependencies = [
  "anyhow",

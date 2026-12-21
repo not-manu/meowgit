@@ -31,4 +31,4 @@ cargo check -q --manifest-path "$root/Cargo.toml"
 g commit -q -m "v$next" -- Cargo.toml Cargo.lock
 g tag "v$next"
 g push -q origin main "v$next"
-echo "pushed v$next: https://github.com/not-manu/mg/actions"
+echo "pushed v$next: https://github.com/not-manu/meowgit/actions"

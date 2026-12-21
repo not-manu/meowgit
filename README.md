@@ -1,17 +1,19 @@
-### mg (manu's git-tui)
+### meowgit
 
-A git TUI written in Rust that opens instantly.
+The fastest Git TUI. Written in Rust, opens instantly.
 
-![mg](docs/shots/demo-fbc45675.gif)
+![meowgit](docs/shots/demo-fbc45675.gif)
 
 ### Try it out (without installing)
 
 ```sh
-bunx @not-manu/mg@latest
+bunx meowgit@latest
 ```
 
 #### Install
 
 ```sh
-bun add -g @not-manu/mg
+bun add -g meowgit
 ```
+
+Then run `mg` (or `meowgit`) in any repo.
