@@ -38,9 +38,10 @@ REPLIES = [
 ]
 
 TOOLS = {
-    "meowgit": {"log": b"3", "next": b"j", "diff": True},
-    "lazygit": {"log": b"4", "next": b"j", "diff": True},
+    "meowgit": {"log": b"3", "next": b"j", "diff": True, "commits": True},
+    "lazygit": {"log": b"4", "next": b"j", "diff": True, "commits": True},
     "gitui": {"diff": True},
+    "gitu": {"diff": False, "commits": True},
     "tig": {"args": ["status"], "log_args": [], "log": b"j\r", "next": b"J", "diff": False},
 }
 
@@ -124,6 +125,8 @@ def startup(tool, spec, repo, env):
     waits = {"files": (s.start, "README.md")}
     if spec["diff"]:
         waits["diff"] = (s.start, "bench-dirty-diff")
+    if spec.get("commits"):
+        waits["commits"] = (s.start, f"step {NEWEST}")
     usage = s.close()
     return s, waits, usage
 
@@ -132,7 +135,7 @@ def scroll(tool, spec, repo, env):
     s = Session([tool, *spec.get("log_args", [])], repo, env)
     s.pump(1.5)
     waits = {}
-    s.send(spec["log"])
+    waits["first"] = (s.send(spec["log"]), f"bench-diff-{NEWEST}")
     s.pump(1.5)
     for i in range(1, STEPS + 1):
         waits[f"step{i}"] = (s.send(spec["next"]), f"bench-diff-{NEWEST - i}")
@@ -167,7 +170,7 @@ def version(path, name):
         manifest = (Path(__file__).parent.parent / "Cargo.toml").read_text()
         return re.search(r'^version = "(.*)"', manifest, re.M).group(1)
     out = subprocess.run([path, "--version"], capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
-    return re.search(r"(?<!git )(?:, version=|gitui |tig version )([\w.-]+)", out).group(1)
+    return re.search(r"(?<!git )(?:, version=|gitui |gitu v?|tig version )([\w.-]+)", out).group(1)
 
 
 def cell(values, unit):
@@ -179,10 +182,14 @@ def cell(values, unit):
 FEATURES = [
     ("files", "opens: changed files", "ms"),
     ("diff", "opens: diff", "ms"),
+    ("commits", "opens: commits", "ms"),
+    ("first", "first commit", "ms"),
     ("step", "next commit", "ms"),
     ("hold", "after holding j", "ms"),
-    ("rss", "peak memory", "MB"),
-    ("cpu", "CPU time", "ms"),
+    ("rss", "peak memory, just opened", "MB"),
+    ("browse_rss", "peak memory, browsing commits", "MB"),
+    ("cpu", "CPU time, just opened", "ms"),
+    ("browse_cpu", "CPU time, browsing commits", "ms"),
 ]
 
 
@@ -231,9 +238,8 @@ def main():
                         else:
                             tag = f"{repo.name} {name} {key}"
                             missed[tag] = missed.get(tag, 0) + 1
-                    if kind is startup:
-                        for key, value in usage.items():
-                            into.setdefault(key, []).append(value)
+                    for key, value in usage.items():
+                        into.setdefault(key if kind is startup else f"browse_{key}", []).append(value)
 
     for repo, tools in results.items():
         print(f"\n#### {repo}\n")
