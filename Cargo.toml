@@ -1,6 +1,6 @@
 [package]
 name = "meowgit"
-version = "0.3.11"
+version = "0.3.12"
 edition = "2024"
 description = "The fastest Git TUI. Built for humans and agents."
 license = "MIT"
