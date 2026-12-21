@@ -8,7 +8,7 @@ use crate::avatar::Avatars;
 use crate::ci::{Ci, State};
 use crate::diff::{self, DiffLine, LineKind};
 use crate::graph::Graph;
-use crate::git::{Branch, Change, Commit, Content, Kind, Push, Repo, Shortstat, Sync};
+use crate::git::{Branch, Change, Commit, Content, Kind, Overview, Push, Repo, Shortstat, Sync};
 use crate::highlight::{self, Lang};
 use crate::popup::{Action, Item, Outcome, Popup};
 use crate::edit::{Edit, Event};
@@ -118,6 +118,8 @@ pub struct App {
     pub quit: bool,
     stale: bool,
     last_move: Option<Instant>,
+    render_cost: Duration,
+    loading: Option<std::thread::JoinHandle<Overview>>,
     settle: Option<Instant>,
     sketched: bool,
     pub cat: Option<Cat>,
@@ -127,12 +129,15 @@ pub struct App {
 
 impl App {
     pub fn new() -> anyhow::Result<Self> {
-        let repo = Repo::discover()?;
+        let repo = Repo::open()?;
+        let loading = Some(repo.spawn_overview(LOG_PAGE));
+        let github = repo.github();
         let mut app = App {
             name: repo.name(),
             branch: repo.branch(),
-            github: repo.github(),
-            ci: Ci::new(repo.github(), repo.git_dir()),
+            ci: Ci::new(github.clone(), repo.git_dir()),
+            github,
+            loading,
             repo,
             view: View::Status,
             status: TreeView::default(),
@@ -168,35 +173,55 @@ impl App {
             quit: false,
             stale: false,
             last_move: None,
+            render_cost: Duration::ZERO,
             settle: None,
             sketched: false,
             cat: None,
             hits: Hits::default(),
             pin: false,
         };
-        app.refresh();
+        app.refresh_status();
+        app.load_diff();
         Ok(app)
     }
 
     pub fn refresh(&mut self) {
+        self.finish_loading();
+        self.refresh_status();
+        let overview = self.repo.overview(self.log.commits.len().max(LOG_PAGE));
+        self.set_overview(overview);
+        self.load_diff();
+    }
+
+    pub fn finish_loading(&mut self) -> bool {
+        let Some(overview) = self.loading.take().and_then(|handle| handle.join().ok()) else { return false };
+        self.set_overview(overview);
+        true
+    }
+
+    fn refresh_status(&mut self) {
         self.check_push();
         self.ci.refresh(false);
-        self.tags = self.repo.tags();
         self.branch = self.repo.branch();
-        if !self.index_busy() {
-            match self.repo.status() {
-                Ok(changes) => {
-                    self.all_changes = changes;
-                    if let Some(s) = &mut self.search {
-                        s.start(&self.all_changes);
-                    }
-                    self.apply_status();
-                }
-                Err(e) => self.error = Some(e.to_string()),
-            }
+        if self.index_busy() {
+            return;
         }
+        match self.repo.status() {
+            Ok(changes) => {
+                self.all_changes = changes;
+                if let Some(s) = &mut self.search {
+                    s.start(&self.all_changes);
+                }
+                self.apply_status();
+            }
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    fn set_overview(&mut self, overview: Overview) {
+        self.tags = overview.tags;
         let selected_branch = self.branches.get(self.branch_sel).map(|b| b.name.clone());
-        match self.repo.branches() {
+        match overview.branches {
             Ok(branches) => self.branches = branches,
             Err(e) => self.error = Some(e.to_string()),
         }
@@ -208,17 +233,20 @@ impl App {
         let count = self.log.commits.len().max(LOG_PAGE);
         self.log.commits.clear();
         self.log.graph.clear();
-        self.log.exhausted = false;
-        self.load_commits(count);
+        self.add_commits(overview.commits, count);
         if let Some(i) = selected.and_then(|id| self.log.commits.iter().position(|c| c.id == id)) {
             self.log.sel = i;
         }
         self.log.sel = self.log.sel.min(self.log.commits.len().saturating_sub(1));
-        self.load_diff();
     }
 
     fn load_commits(&mut self, count: usize) {
-        match self.repo.log(None, self.log.commits.len(), count) {
+        let commits = self.repo.log(None, self.log.commits.len(), count);
+        self.add_commits(commits, count);
+    }
+
+    fn add_commits(&mut self, commits: anyhow::Result<Vec<Commit>>, count: usize) {
+        match commits {
             Ok(commits) => {
                 self.log.exhausted = commits.len() < count;
                 for c in &commits {
@@ -294,8 +322,10 @@ impl App {
     pub fn flush(&mut self) {
         self.settle = None;
         if std::mem::take(&mut self.stale) {
+            let start = Instant::now();
             self.reload_diff(false);
             self.highlight.wait(HIGHLIGHT_WAIT);
+            self.render_cost = start.elapsed();
         }
     }
 
@@ -582,7 +612,7 @@ impl App {
                 self.log.sel = i;
                 if changed {
                     let now = Instant::now();
-                    let rapid = self.last_move.is_some_and(|t| now - t < SETTLE);
+                    let rapid = self.render_cost > SLOW_RENDER && self.last_move.is_some_and(|t| now - t < SETTLE);
                     self.last_move = Some(now);
                     self.settle = rapid.then_some(now + SETTLE);
                 }
@@ -1237,6 +1267,7 @@ impl App {
 type Rendered = (Vec<DiffLine>, Vec<[Option<u64>; 2]>);
 
 const HIGHLIGHT_WAIT: Duration = Duration::from_millis(80);
+const SLOW_RENDER: Duration = Duration::from_millis(16);
 const SETTLE: Duration = Duration::from_millis(120);
 
 pub const MILK: std::time::Duration = std::time::Duration::from_secs(12);

@@ -46,10 +46,12 @@ fn main() -> Result<()> {
 }
 
 fn start(terminal: &mut DefaultTerminal) -> Result<()> {
-    if !Repo::found() {
-        let Some(dir) = pick(terminal)? else { return Ok(()) };
-        std::env::set_current_dir(dir)?;
+    let app = App::new();
+    if app.is_ok() || Repo::found() {
+        return run(terminal, &mut app?);
     }
+    let Some(dir) = pick(terminal)? else { return Ok(()) };
+    std::env::set_current_dir(dir)?;
     run(terminal, &mut App::new()?)
 }
 
@@ -91,6 +93,9 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
     while !app.quit {
         app.sync_diff();
         draw(terminal, |f| ui::draw(f, app))?;
+        if app.finish_loading() {
+            continue;
+        }
         if once {
             break;
         }

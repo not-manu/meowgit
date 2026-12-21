@@ -92,6 +92,12 @@ pub enum Sync {
     Merged,
 }
 
+pub struct Overview {
+    pub tags: std::collections::HashMap<gix::ObjectId, Vec<String>>,
+    pub branches: Result<Vec<Branch>>,
+    pub commits: Result<Vec<Commit>>,
+}
+
 pub struct Repo {
     repo: gix::Repository,
     index: gix::index::File,
@@ -103,9 +109,26 @@ impl Repo {
     }
 
     pub fn discover() -> Result<Self> {
+        let mut repo = Self::open()?;
+        repo.index = load_index(&repo.repo)?;
+        Ok(repo)
+    }
+
+    pub fn open() -> Result<Self> {
         let repo = gix::discover(std::env::current_dir()?).context("not a git repository")?;
-        let index = load_index(&repo)?;
-        Ok(Self { repo, index })
+        Ok(Self { index: empty_index(&repo), repo })
+    }
+
+    pub fn overview(&self, count: usize) -> Overview {
+        Overview { tags: self.tags(), branches: self.branches(), commits: self.log(None, 0, count) }
+    }
+
+    pub fn spawn_overview(&self, count: usize) -> std::thread::JoinHandle<Overview> {
+        let shared = self.repo.clone().into_sync();
+        std::thread::spawn(move || {
+            let repo = shared.to_thread_local();
+            Repo { index: empty_index(&repo), repo }.overview(count)
+        })
     }
 
     pub fn name(&self) -> String {
@@ -203,7 +226,7 @@ impl Repo {
     }
 
     fn replace(&mut self, objects: Vec<(&str, Option<(Stat, gix::ObjectId, Mode)>)>) -> Result<()> {
-        let mut index = self.repo.open_index()?;
+        let mut index = load_index(&self.repo)?;
         let targets: Vec<&BStr> = objects.iter().map(|(p, _)| p.as_bytes().as_bstr()).collect();
         index.remove_entries(|_, path, _| targets.contains(&path));
         for (path, entry) in &objects {
@@ -613,11 +636,12 @@ impl Content {
 fn load_index(repo: &gix::Repository) -> Result<gix::index::File> {
     Ok(match repo.open_index() {
         Ok(index) => index,
-        Err(_) => gix::index::File::from_state(
-            gix::index::State::new(repo.object_hash()),
-            repo.index_path(),
-        ),
+        Err(_) => empty_index(repo),
     })
+}
+
+fn empty_index(repo: &gix::Repository) -> gix::index::File {
+    gix::index::File::from_state(gix::index::State::new(repo.object_hash()), repo.index_path())
 }
 
 fn mode(kind: EntryKind) -> Mode {

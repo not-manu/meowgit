@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use ratatui::style::{Modifier, Style};
@@ -34,24 +34,6 @@ pub enum Lang {
 }
 
 impl Lang {
-    const ALL: [Lang; 15] = [
-        Lang::Rust,
-        Lang::TypeScript,
-        Lang::Tsx,
-        Lang::JavaScript,
-        Lang::Lua,
-        Lang::Python,
-        Lang::Go,
-        Lang::Json,
-        Lang::Toml,
-        Lang::Yaml,
-        Lang::Markdown,
-        Lang::Bash,
-        Lang::Css,
-        Lang::Html,
-        Lang::Latex,
-    ];
-
     pub fn detect(path: &str) -> Option<Lang> {
         Some(match path.rsplit_once('.')?.1 {
             "rs" => Lang::Rust,
@@ -216,22 +198,7 @@ impl Cache {
         std::thread::spawn(move || {
             let mut highlighter = Highlighter::new();
             let mut configs: HashMap<Lang, Option<HighlightConfiguration>> = HashMap::new();
-            let mut warm = Lang::ALL.into_iter();
-            loop {
-                let job = match rx.try_recv() {
-                    Ok(job) => job,
-                    Err(TryRecvError::Disconnected) => break,
-                    Err(TryRecvError::Empty) => match warm.next() {
-                        Some(lang) => {
-                            configs.entry(lang).or_insert_with(|| lang.config());
-                            continue;
-                        }
-                        None => match rx.recv() {
-                            Ok(job) => job,
-                            Err(_) => break,
-                        },
-                    },
-                };
+            for job in rx {
                 if job.generation < current.load(Ordering::Relaxed) {
                     continue;
                 }
