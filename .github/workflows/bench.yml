@@ -1,0 +1,69 @@
+name: Bench
+
+on:
+  push:
+    branches: [main]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+    paths: ["src/**", "bench/**", "Cargo.toml", "Cargo.lock", ".github/workflows/bench.yml"]
+  pull_request:
+    paths: ["src/**", "bench/**", "Cargo.toml", "Cargo.lock", ".github/workflows/bench.yml"]
+  schedule:
+    - cron: "0 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    if: github.ref_type == 'branch' && (github.event_name == 'push' || github.event_name == 'pull_request')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/cache@v6
+        with:
+          path: .tmp/bench/repos
+          key: bench-repos-${{ hashFiles('bench/run.sh', 'bench/sample.rs') }}
+      - run: sudo apt-get update -q && sudo apt-get install -qy time
+      - shell: bash
+        run: bench/run.sh --quick | tee -a "$GITHUB_STEP_SUMMARY"
+
+  compare:
+    if: github.ref_type == 'tag' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    concurrency:
+      group: bench-results
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/cache@v6
+        with:
+          path: .tmp/bench/repos
+          key: bench-repos-${{ hashFiles('bench/run.sh', 'bench/sample.rs') }}
+      - run: sudo apt-get update -q && sudo apt-get install -qy time libncurses-dev
+      - name: Check out past results
+        run: |
+          if git fetch -q --depth 1 origin bench-results; then
+            git worktree add -q --detach .tmp/results FETCH_HEAD
+          else
+            git worktree add -q --orphan -b bench-results .tmp/results
+          fi
+      - shell: bash
+        run: bench/run.sh --publish "$PWD/.tmp/results" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Save results
+        run: |
+          git -C .tmp/results add -A
+          git -C .tmp/results \
+            -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "bench: $(date +%F) at $(git rev-parse --short HEAD)"
+          git push -q origin "$(git -C .tmp/results rev-parse HEAD):refs/heads/bench-results"
