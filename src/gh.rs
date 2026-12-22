@@ -1,4 +1,3 @@
-use std::io::Write;
 use std::process::{Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc::{self, Receiver};
 
@@ -7,7 +6,7 @@ pub const UNREADABLE: &str = "github sent something unreadable";
 
 const LOGGED_OUT: i32 = 4;
 const OFFLINE: [&str; 7] = ["error connecting to", "dial tcp", "no such host", "proxyconnect", "network is unreachable", "i/o timeout", "TLS handshake timeout"];
-const NO_ACCESS: [&str; 4] = ["Could not resolve to a Repository", "SAML", "HTTP 404", "Resource not accessible"];
+const NO_ACCESS: [&str; 3] = ["SAML", "HTTP 404", "Resource not accessible"];
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Trouble {
@@ -36,13 +35,9 @@ impl Trouble {
 pub type Fetch = Receiver<Result<String, Trouble>>;
 
 pub fn fetch(args: Vec<String>) -> Fetch {
-    send(args, String::new())
-}
-
-pub fn send(args: Vec<String>, input: String) -> Fetch {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(read(run(&args, &input)));
+        let _ = tx.send(read(command(&args).output()));
     });
     rx
 }
@@ -51,19 +46,6 @@ pub fn command(args: &[String]) -> Command {
     let mut command = Command::new("gh");
     command.args(args).env("GH_PROMPT_DISABLED", "1").stdin(Stdio::null());
     command
-}
-
-fn run(args: &[String], input: &str) -> std::io::Result<Output> {
-    if input.is_empty() {
-        return command(args).output();
-    }
-    let mut child = command(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-    let written = child.stdin.take().map_or(Ok(()), |mut stdin| stdin.write_all(input.as_bytes()));
-    let out = child.wait_with_output()?;
-    if out.status.success() {
-        written?;
-    }
-    Ok(out)
 }
 
 pub fn detach(program: &str, args: &[&str]) {
@@ -85,18 +67,11 @@ pub fn login() -> std::io::Result<ExitStatus> {
     status
 }
 
-pub fn graphql(slug: &str, query: &str, jq: &str) -> Fetch {
-    let (owner, name) = slug.split_once('/').unwrap_or((slug, ""));
-    let fields = [format!("owner={owner}"), format!("name={name}"), format!("query={query}")];
-    let args = ["api", "graphql"].map(String::from).into_iter().chain(fields.into_iter().flat_map(|f| ["-f".into(), f]));
-    fetch(args.chain(["--jq".into(), jq.into()]).collect())
-}
-
 pub fn trouble(status: Option<i32>, stderr: &str) -> Trouble {
     if status == Some(LOGGED_OUT) {
         return Trouble::LoggedOut;
     }
-    let why = stderr.lines().map(|l| l.trim().trim_start_matches("gh: ").trim_start_matches("GraphQL: ")).find(|l| !l.is_empty()).unwrap_or("gh failed").to_string();
+    let why = stderr.lines().map(|l| l.trim().trim_start_matches("gh: ")).find(|l| !l.is_empty()).unwrap_or("gh failed").to_string();
     let any = |signs: &[&str]| signs.iter().any(|s| why.contains(s));
     match () {
         _ if any(&OFFLINE) => Trouble::Offline,

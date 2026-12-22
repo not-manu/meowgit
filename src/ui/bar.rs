@@ -11,7 +11,7 @@ use super::lists::track_text;
 use super::{spans_width, spinner};
 use crate::app::{App, Focus, Hits, View};
 use crate::config::HINTS;
-use crate::github::{Reply, Tab, Text};
+use crate::github::Text;
 use crate::search::Search;
 use crate::theme::*;
 
@@ -19,15 +19,11 @@ pub(super) fn draw_hints(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) 
     let track = app.branches.iter().find(|b| b.current).map_or(String::new(), |b| track_text(b.track));
     let pushing = if app.pushing.is_some() { format!(" {} pushing", spinner()) } else { String::new() };
     let right = Line::styled(format!(" {}@{}{track}{pushing} ", app.name, app.branch), Style::new().fg(TX2));
-    let sending = |reply: &Reply| Span::styled(format!(" {} sending reply to #{} ", spinner(), reply.number), Style::new().fg(TX2));
     let ((left, cursor), hints) = match (&app.error, &app.job) {
         (_, Some((job, _))) => ((vec![Span::styled(format!(" {} {job} ", spinner()), Style::new().fg(TX2))], None), Vec::new()),
         (Some(e), _) => ((vec![Span::styled(format!(" {e} "), Style::new().fg(RED))], None), Vec::new()),
         _ if app.selecting() => ((vec![Span::styled(" VIS ", Style::new().fg(BLACK).bg(PURPLE).bold()), Span::raw(" ")], None), hints(app)),
-        _ => match (search_spans(app), app.github.sending()) {
-            ((spans, None), Some(reply)) if spans.is_empty() => ((vec![sending(reply)], None), hints(app)),
-            (spans, _) => (spans, hints(app)),
-        },
+        _ => (search_spans(app), hints(app)),
     };
     draw_bar(f, area, left, &hints, right, &mut hits.keys);
     if let Some(x) = cursor.filter(|_| app.popup.is_none()) {
@@ -78,7 +74,7 @@ fn search_spans(app: &App) -> (Vec<Span<'static>>, Option<u16>) {
     (spans, cursor)
 }
 
-pub(super) fn hint_spans(hints: &[(&str, &str)]) -> Vec<Span<'static>> {
+fn hint_spans(hints: &[(&str, &str)]) -> Vec<Span<'static>> {
     hints
         .iter()
         .flat_map(|(key, action)| {
@@ -95,7 +91,6 @@ fn hint_code(key: &str) -> Option<KeyCode> {
         "tab" => Some(KeyCode::Tab),
         "n/N" => Some(KeyCode::Char('n')),
         "e/E" => Some(KeyCode::Char('e')),
-        "[/]" => Some(KeyCode::Char(']')),
         _ => {
             let mut chars = key.chars();
             match (chars.next(), chars.next()) {
@@ -143,22 +138,20 @@ fn hunk_keys(app: &App) -> &'static [(&'static str, &'static str)] {
 
 fn github_keys(app: &App) -> Vec<(&'static str, &'static str)> {
     let reading = app.focus == Focus::Diff;
-    let mut keys = match (app.github.tab, &app.github.log) {
-        _ if app.github.blocked().is_some() => return vec![("enter", "connect"), ("r", "refresh"), ("[/]", "tabs"), ("tab", "panel"), ("?", "commands"), ("q", "quit")],
-        _ if app.github.len() == 0 => return vec![("r", "refresh"), ("[/]", "tabs"), ("tab", "panel"), ("?", "commands"), ("q", "quit")],
-        (Tab::Actions, Some(log)) if log.log().is_none() => match log.text {
+    let mut keys = match &app.github.log {
+        _ if app.github.blocked().is_some() => return vec![("enter", "connect"), ("r", "refresh"), ("tab", "panel"), ("?", "commands"), ("q", "quit")],
+        _ if app.github.len() == 0 => return vec![("r", "refresh"), ("tab", "panel"), ("?", "commands"), ("q", "quit")],
+        Some(log) if log.log().is_none() => match log.text {
             Text::Failed(_) => vec![("r", "try again"), ("esc", "back to jobs"), ("o", "open on github")],
             _ => vec![("esc", "back to jobs"), ("o", "open on github")],
         },
-        (Tab::Actions, Some(log)) => match &log.find {
+        Some(log) => match &log.find {
             Some(find) if find.typing => return vec![("enter", "search"), ("esc", "cancel")],
             Some(_) => vec![("n/N", "next match"), ("/", "new search"), ("esc", "clear")],
             None => vec![("e/E", "next error"), ("/", "search"), ("esc", "back to jobs"), ("o", "open on github")],
         },
-        (Tab::Actions, None) if reading => vec![("j/k", "move"), ("enter", "log"), ("o", "open on github"), ("esc", "back to runs")],
-        (Tab::Actions, None) => vec![("enter", "jobs"), ("o", "open on github"), ("r", "refresh"), ("[/]", "tabs")],
-        (_, _) if reading => vec![("j/k", "scroll"), ("c", "reply"), ("o", "open on github"), ("esc", "back to list")],
-        (_, _) => vec![("enter", "read"), ("c", "reply"), ("o", "open on github"), ("r", "refresh"), ("[/]", "tabs")],
+        None if reading => vec![("j/k", "move"), ("enter", "log"), ("o", "open on github"), ("esc", "back to runs")],
+        None => vec![("enter", "jobs"), ("o", "open on github"), ("r", "refresh")],
     };
     if !reading {
         keys.push(("tab", "panel"));

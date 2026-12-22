@@ -13,7 +13,6 @@ mod highlight;
 mod history;
 mod icons;
 mod logs;
-mod markdown;
 mod palette;
 mod picker;
 mod popup;
@@ -21,7 +20,6 @@ mod search;
 mod text;
 mod theme;
 mod themes;
-mod threads;
 mod tree;
 mod ui;
 

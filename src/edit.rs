@@ -24,10 +24,6 @@ pub struct Edit {
     pub mode: Mode,
     pub pending: String,
     pub modal: bool,
-    pub lines: bool,
-    whole: bool,
-    goal: Option<usize>,
-    vertical: bool,
     anchor: usize,
     find: Option<(char, bool, bool)>,
     reg: String,
@@ -39,10 +35,6 @@ pub struct Edit {
 enum Motion {
     Left,
     Right,
-    Up,
-    Down,
-    Top,
-    Bottom,
     Start,
     First,
     End,
@@ -77,20 +69,11 @@ impl Edit {
     pub fn new(text: String, modal: bool) -> Self {
         let cursor = text.chars().count();
         let undo = if modal { vec![(text.clone(), cursor)] } else { Vec::new() };
-        Edit { text, cursor, mode: Mode::Insert, pending: String::new(), modal, lines: false, whole: false, goal: None, vertical: false, anchor: 0, find: None, reg: String::new(), undo, redo: Vec::new() }
-    }
-
-    pub fn long(text: String) -> Self {
-        Edit { lines: true, ..Edit::new(text, true) }
+        Edit { text, cursor, mode: Mode::Insert, pending: String::new(), modal, anchor: 0, find: None, reg: String::new(), undo, redo: Vec::new() }
     }
 
     pub fn selection(&self) -> Option<Range<usize>> {
-        let (from, to) = (self.anchor.min(self.cursor), self.anchor.max(self.cursor));
-        let whole = || {
-            let c = self.chars();
-            line(&c, from).start..line(&c, to).end.max(to + 1)
-        };
-        (self.mode == Mode::Visual).then(|| if self.whole { whole() } else { from..to + 1 })
+        (self.mode == Mode::Visual).then(|| self.anchor.min(self.cursor)..self.anchor.max(self.cursor) + 1)
     }
 
     pub fn key(&mut self, key: KeyEvent) -> Event {
@@ -98,27 +81,18 @@ impl Edit {
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         match key.code {
             KeyCode::Char('c') if ctrl => return Event::Cancel,
-            KeyCode::Char('s') if ctrl && self.lines => return Event::Submit,
-            KeyCode::Enter if !self.lines || ctrl || alt => return Event::Submit,
-            KeyCode::Char('j' | 'm') if ctrl && !self.lines => return Event::Submit,
+            KeyCode::Enter => return Event::Submit,
+            KeyCode::Char('j' | 'm') if ctrl => return Event::Submit,
             _ => {}
         }
         let before = self.text.clone();
-        self.vertical = false;
         let event = match self.mode {
             Mode::Insert => self.insert_key(key.code, ctrl, alt),
             Mode::Normal | Mode::Visual => self.normal_key(key.code, ctrl),
         };
-        if !self.vertical {
-            self.goal = None;
-        }
-        let c = self.chars();
-        self.cursor = self.cursor.min(c.len());
-        if self.mode != Mode::Insert {
-            let on = line(&c, self.cursor);
-            self.cursor = self.cursor.min(on.end.saturating_sub(1)).max(on.start);
-        }
-        self.anchor = self.anchor.min(c.len().saturating_sub(1));
+        let len = self.len();
+        self.cursor = self.cursor.min(if self.mode == Mode::Insert { len } else { len.saturating_sub(1) });
+        self.anchor = self.anchor.min(len.saturating_sub(1));
         match event {
             Some(e) => e,
             None if self.text != before => Event::Changed,
@@ -129,12 +103,7 @@ impl Edit {
     fn insert_key(&mut self, code: KeyCode, ctrl: bool, alt: bool) -> Option<Event> {
         let c = self.chars();
         let at = self.cursor;
-        let on = line(&c, at);
         match (code, ctrl, alt) {
-            (KeyCode::Enter, ..) | (KeyCode::Char('j' | 'm'), true, _) => self.splice(at..at, "\n"),
-            (KeyCode::Tab, ..) if self.lines => self.splice(at..at, "    "),
-            (KeyCode::Up, ..) => self.cursor = self.vertical(&c, 1, false),
-            (KeyCode::Down, ..) => self.cursor = self.vertical(&c, 1, true),
             (KeyCode::Esc, ..) if self.modal => {
                 self.mode = Mode::Normal;
                 self.cursor = at.saturating_sub(1);
@@ -144,14 +113,14 @@ impl Edit {
             (KeyCode::Backspace, _, true) | (KeyCode::Char('w'), true, _) => self.splice(prev_word(&c, at, false)..at, ""),
             (KeyCode::Backspace, ..) | (KeyCode::Char('h'), true, _) => self.splice(at.saturating_sub(1)..at, ""),
             (KeyCode::Delete, ..) | (KeyCode::Char('d'), true, _) => self.splice(at..(at + 1).min(c.len()), ""),
-            (KeyCode::Char('u'), true, _) => self.splice(on.start..at, ""),
-            (KeyCode::Char('k'), true, _) => self.splice(at..on.end, ""),
+            (KeyCode::Char('u'), true, _) => self.splice(0..at, ""),
+            (KeyCode::Char('k'), true, _) => self.splice(at..c.len(), ""),
             (KeyCode::Left, ..) | (KeyCode::Char('b'), true, _) => self.cursor = at.saturating_sub(1),
             (KeyCode::Right, ..) | (KeyCode::Char('f'), true, _) => self.cursor = at + 1,
             (KeyCode::Char('b'), _, true) => self.cursor = prev_word(&c, at, false),
             (KeyCode::Char('f'), _, true) => self.cursor = next_word(&c, at, false),
-            (KeyCode::Home, ..) | (KeyCode::Char('a'), true, _) => self.cursor = on.start,
-            (KeyCode::End, ..) | (KeyCode::Char('e'), true, _) => self.cursor = on.end,
+            (KeyCode::Home, ..) | (KeyCode::Char('a'), true, _) => self.cursor = 0,
+            (KeyCode::End, ..) | (KeyCode::Char('e'), true, _) => self.cursor = c.len(),
             (KeyCode::Char(ch), false, false) => self.splice(at..at, &ch.to_string()),
             _ => {}
         }
@@ -176,8 +145,6 @@ impl Edit {
             KeyCode::Esc => return Some(Event::Cancel),
             KeyCode::Left | KeyCode::Backspace => 'h',
             KeyCode::Right => 'l',
-            KeyCode::Down | KeyCode::Enter => 'j',
-            KeyCode::Up => 'k',
             KeyCode::Home => '0',
             KeyCode::End => '$',
             KeyCode::Delete => 'x',
@@ -198,7 +165,6 @@ impl Edit {
     fn run(&mut self, n: usize, cmd: Cmd) {
         let c = self.chars();
         let (at, len) = (self.cursor, c.len());
-        let on = line(&c, at);
         match cmd {
             Cmd::Move(m) => {
                 if let Some((p, _)) = self.motion(&c, m, n) {
@@ -212,15 +178,7 @@ impl Edit {
             }
             Cmd::Op(op, target) => {
                 let range = match target {
-                    Target::Line if self.lines => {
-                        let last = self.vertical(&c, n - 1, true);
-                        return self.operate_lines(op, at, last);
-                    }
                     Target::Line => 0..len,
-                    Target::Motion(m @ (Motion::Up | Motion::Down | Motion::Top | Motion::Bottom)) => match self.motion(&c, m, n) {
-                        Some((p, _)) if self.lines => return self.operate_lines(op, at.min(p), at.max(p)),
-                        _ => return,
-                    },
                     Target::Object(inner, o) => match object(&c, at, inner, o) {
                         Some(r) => r,
                         None => return,
@@ -236,7 +194,6 @@ impl Edit {
                         at..end + 1
                     }
                     Target::Motion(m) => match self.motion(&c, m, n) {
-                        Some((p, _)) if matches!(m, Motion::Word(_)) => at..word_stop(&c, at, p),
                         Some((p, inclusive)) => at.min(p)..(at.max(p) + inclusive as usize).min(len),
                         None => return,
                     },
@@ -250,7 +207,7 @@ impl Edit {
                     self.splice(r.clone(), &ch.to_string().repeat(r.len()));
                     (self.cursor, self.mode) = (r.start, Mode::Normal);
                 }
-                None if at + n <= on.end => {
+                None if at + n <= len => {
                     self.save();
                     self.splice(at..at + n, &ch.to_string().repeat(n));
                     self.cursor = at + n - 1;
@@ -259,43 +216,13 @@ impl Edit {
             },
             Cmd::Key(k) if self.mode == Mode::Visual => self.visual(k, len),
             Cmd::Key(k) => match k {
-                'x' if at < on.end => self.operate('d', at..(at + n).min(on.end)),
-                'X' if at > on.start => self.operate('d', at.saturating_sub(n).max(on.start)..at),
-                's' => self.operate('c', at..(at + n).min(on.end)),
-                'S' => self.operate('c', on),
-                'D' => self.operate('d', at..on.end),
-                'C' => self.operate('c', at..on.end),
-                'Y' => self.operate('y', at..on.end),
-                'o' if self.lines => {
-                    self.insert(on.end);
-                    self.splice(on.end..on.end, "\n");
-                }
-                'O' if self.lines => {
-                    self.insert(on.start);
-                    self.splice(on.start..on.start, "\n");
-                    self.cursor = on.start;
-                }
-                'J' if on.end < len => {
-                    let next = line(&c, on.end + 1);
-                    let gap = c[next.clone()].iter().take_while(|ch| ch.is_whitespace()).count();
-                    self.save();
-                    self.splice(on.end..next.start + gap, " ");
-                    self.cursor = on.end;
-                }
-                'p' | 'P' if self.reg.ends_with('\n') => {
-                    let text = self.reg.repeat(n);
-                    self.save();
-                    let start = match k {
-                        'P' => on.start,
-                        _ if on.end < len => on.end + 1,
-                        _ => {
-                            self.splice(len..len, "\n");
-                            len + 1
-                        }
-                    };
-                    self.splice(start..start, if start > len { text.trim_end_matches('\n') } else { &text });
-                    self.cursor = start;
-                }
+                'x' if len > 0 => self.operate('d', at..(at + n).min(len)),
+                'X' if at > 0 => self.operate('d', at.saturating_sub(n)..at),
+                's' => self.operate('c', at..(at + n).min(len)),
+                'S' => self.operate('c', 0..len),
+                'D' => self.operate('d', at..len),
+                'C' => self.operate('c', at..len),
+                'Y' => self.operate('y', at..len),
                 'p' | 'P' if !self.reg.is_empty() => {
                     let pos = if k == 'p' { (at + 1).min(len) } else { at };
                     let text = self.reg.repeat(n);
@@ -305,14 +232,13 @@ impl Edit {
                 }
                 'u' => (0..n).for_each(|_| self.restore(false)),
                 'i' => self.insert(at),
-                'a' => self.insert((at + 1).min(on.end)),
-                'I' => self.insert(on.start + first(&c[on])),
-                'A' => self.insert(on.end),
-                'v' if len > 0 => (self.mode, self.whole, self.anchor) = (Mode::Visual, false, at),
-                'V' if self.lines && len > 0 => (self.mode, self.whole, self.anchor) = (Mode::Visual, true, at),
-                'V' if len > 0 => (self.mode, self.whole, self.anchor, self.cursor) = (Mode::Visual, false, 0, len - 1),
-                '~' if at < on.end => {
-                    let r = at..(at + n).min(on.end);
+                'a' => self.insert((at + 1).min(len)),
+                'I' => self.insert(first(&c)),
+                'A' => self.insert(len),
+                'v' if len > 0 => (self.mode, self.anchor) = (Mode::Visual, at),
+                'V' if len > 0 => (self.mode, self.anchor, self.cursor) = (Mode::Visual, 0, len - 1),
+                '~' if len > 0 => {
+                    let r = at..(at + n).min(len);
                     self.save();
                     self.splice(r.clone(), &c[r.clone()].iter().map(|&ch| toggle(ch)).collect::<String>());
                     self.cursor = r.end;
@@ -325,14 +251,6 @@ impl Edit {
     fn visual(&mut self, k: char, len: usize) {
         let Some(sel) = self.selection() else { return };
         let sel = sel.start..sel.end.min(len);
-        if self.lines && (matches!(k, 'D' | 'X' | 'C' | 'S' | 'Y') || (self.whole && matches!(k, 'd' | 'x' | 'c' | 's' | 'y'))) {
-            let op = match k {
-                'D' | 'X' | 'd' | 'x' => 'd',
-                'Y' | 'y' => 'y',
-                _ => 'c',
-            };
-            return self.operate_lines(op, self.anchor.min(self.cursor), self.anchor.max(self.cursor));
-        }
         match k {
             'd' | 'x' => self.operate('d', sel),
             'c' | 's' => self.operate('c', sel),
@@ -366,69 +284,25 @@ impl Edit {
 
     fn motion(&mut self, c: &[char], m: Motion, n: usize) -> Option<(usize, bool)> {
         let at = self.cursor;
-        let on = line(c, at);
         let repeat = |f: &dyn Fn(usize) -> usize| (0..n).fold(at, |p, _| f(p));
         Some(match m {
-            Motion::Left => (at.saturating_sub(n).max(on.start), false),
-            Motion::Right => ((at + n).min(on.end), false),
-            Motion::Up => (self.vertical(c, n, false), false),
-            Motion::Down => (self.vertical(c, n, true), false),
-            Motion::Top => (0, false),
-            Motion::Bottom => (line(c, c.len()).start, false),
-            Motion::Start => (on.start, false),
-            Motion::First => (on.start + first(&c[on]), false),
-            Motion::End => (on.end, false),
+            Motion::Left => (at.saturating_sub(n), false),
+            Motion::Right => ((at + n).min(c.len()), false),
+            Motion::Start => (0, false),
+            Motion::First => (first(c), false),
+            Motion::End => (c.len(), false),
             Motion::Word(big) => (repeat(&|p| next_word(c, p, big)), false),
             Motion::Back(big) => (repeat(&|p| prev_word(c, p, big)), false),
             Motion::WordEnd(big) => (repeat(&|p| word_end(c, p, big)), true),
             Motion::Find(ch, fwd, till) => {
                 self.find = Some((ch, fwd, till));
-                return find(c, at, n, ch, fwd, till, false).filter(|(p, _)| on.contains(p));
+                return find(c, at, n, ch, fwd, till, false);
             }
             Motion::Again(reverse) => {
                 let (ch, fwd, till) = self.find?;
-                return find(c, at, n, ch, fwd != reverse, till, true).filter(|(p, _)| on.contains(p));
+                return find(c, at, n, ch, fwd != reverse, till, true);
             }
         })
-    }
-
-    fn vertical(&mut self, c: &[char], n: usize, down: bool) -> usize {
-        let mut on = line(c, self.cursor);
-        let goal = self.goal.unwrap_or(self.cursor - on.start);
-        for _ in 0..n {
-            match down {
-                true if on.end < c.len() => on = line(c, on.end + 1),
-                false if on.start > 0 => on = line(c, on.start - 1),
-                _ => break,
-            }
-        }
-        (self.goal, self.vertical) = (Some(goal), true);
-        (on.start + goal).min(on.end)
-    }
-
-    fn operate_lines(&mut self, op: char, from: usize, to: usize) {
-        let c = self.chars();
-        let (start, end) = (line(&c, from).start, line(&c, to).end);
-        self.reg = c[start..end].iter().chain(['\n'].iter()).collect();
-        (self.mode, self.vertical) = (Mode::Normal, false);
-        self.cursor = start;
-        if op == 'y' {
-            return;
-        }
-        self.save();
-        match op {
-            'd' if end < c.len() => self.splice(start..end + 1, ""),
-            'd' => self.splice(start.saturating_sub(1)..end, ""),
-            _ => {
-                self.splice(start..end, "");
-                self.mode = Mode::Insert;
-            }
-        }
-        if op == 'd' {
-            let c = self.chars();
-            let on = line(&c, start.min(c.len()));
-            self.cursor = on.start + first(&c[on]);
-        }
     }
 
     fn operate(&mut self, op: char, r: Range<usize>) {
@@ -477,6 +351,10 @@ impl Edit {
         self.text.chars().collect()
     }
 
+    fn len(&self) -> usize {
+        self.text.chars().count()
+    }
+
     fn splice(&mut self, r: Range<usize>, with: &str) {
         let mut c = self.chars();
         let start = r.start;
@@ -484,17 +362,6 @@ impl Edit {
         self.text = c.into_iter().collect();
         self.cursor = start + with.chars().count();
     }
-}
-
-pub fn line(c: &[char], at: usize) -> Range<usize> {
-    let at = at.min(c.len());
-    let start = c[..at].iter().rposition(|&ch| ch == '\n').map_or(0, |i| i + 1);
-    start..c[at..].iter().position(|&ch| ch == '\n').map_or(c.len(), |i| at + i)
-}
-
-fn word_stop(c: &[char], at: usize, to: usize) -> usize {
-    let gap = to - c[at..to].iter().rev().take_while(|ch| ch.is_whitespace()).count();
-    c[gap..to].iter().position(|&ch| ch == '\n').map_or(to, |i| gap + i)
 }
 
 fn parse(keys: &str, visual: bool) -> Step<(usize, Cmd)> {
@@ -528,7 +395,7 @@ fn parse(keys: &str, visual: bool) -> Step<(usize, Cmd)> {
             Some(o) => Cmd::Object(k == 'i', o),
             None => return Step::Need,
         },
-        'x' | 'X' | 's' | 'S' | 'D' | 'C' | 'Y' | 'p' | 'P' | 'u' | 'U' | 'i' | 'a' | 'I' | 'A' | 'v' | 'V' | '~' | 'o' | 'O' | 'J' | 'd'
+        'x' | 'X' | 's' | 'S' | 'D' | 'C' | 'Y' | 'p' | 'P' | 'u' | 'U' | 'i' | 'a' | 'I' | 'A' | 'v' | 'V' | '~' | 'o' | 'd'
         | 'c' | 'y' => Cmd::Key(k),
         _ => match motion(k, &mut it) {
             Step::Done(m) => Cmd::Move(m),
@@ -554,14 +421,6 @@ fn motion(k: char, it: &mut Chars) -> Step<Motion> {
     Step::Done(match k {
         'h' => Motion::Left,
         'l' | ' ' => Motion::Right,
-        'j' => Motion::Down,
-        'k' => Motion::Up,
-        'G' => Motion::Bottom,
-        'g' => match it.next() {
-            Some('g') => Motion::Top,
-            Some(_) => return Step::Bad,
-            None => return Step::Need,
-        },
         '0' => Motion::Start,
         '^' | '_' => Motion::First,
         '$' => Motion::End,
@@ -655,14 +514,6 @@ fn find(c: &[char], at: usize, n: usize, ch: char, fwd: bool, till: bool, again:
 }
 
 fn object(c: &[char], at: usize, inner: bool, o: char) -> Option<Range<usize>> {
-    if matches!(o, 'w' | 'W' | '"' | '\'' | '`') {
-        let on = line(c, at);
-        return object_in(&c[on.clone()], at - on.start, inner, o).map(|r| on.start + r.start..on.start + r.end);
-    }
-    object_in(c, at, inner, o)
-}
-
-fn object_in(c: &[char], at: usize, inner: bool, o: char) -> Option<Range<usize>> {
     let n = c.len();
     let at = at.min(n.checked_sub(1)?);
     let (open, close) = match o {
@@ -787,62 +638,6 @@ mod tests {
         assert_eq!(e.text, "the bug");
         assert_eq!(run("ab", "ywP").text, "abab");
         assert_eq!(run("ab", "xp").text, "ba");
-    }
-
-    fn long(text: &str, keys: &str) -> String {
-        let mut e = Edit::long(text.into());
-        for ch in format!("\x1bgg0{keys}").chars() {
-            e.key(KeyEvent::from(if ch == '\x1b' { KeyCode::Esc } else if ch == '\n' { KeyCode::Enter } else { KeyCode::Char(ch) }));
-        }
-        let at = e.text.char_indices().nth(e.cursor).map_or(e.text.len(), |(i, _)| i);
-        format!("{}|{}", &e.text[..at], &e.text[at..])
-    }
-
-    #[test]
-    fn several_lines() {
-        let text = "one two\n\n  three\nfour";
-        assert_eq!(long(text, ""), "|one two\n\n  three\nfour");
-        assert_eq!(long(text, "$jj"), "one two\n\n  thre|e\nfour");
-        assert_eq!(long(text, "5j"), "one two\n\n  three\n|four");
-        assert_eq!(long(text, "llhhh"), "|one two\n\n  three\nfour");
-        assert_eq!(long(text, "dd"), "|\n  three\nfour");
-        assert_eq!(long(text, "2dd"), "  |three\nfour");
-        assert_eq!(long(text, "Gdd"), "one two\n\n  |three");
-        assert_eq!(long(text, "Gdgg"), "|");
-        assert_eq!(long(text, "wdw"), "one| \n\n  three\nfour");
-        assert_eq!(long(text, "wD"), "one| \n\n  three\nfour");
-        assert_eq!(long(text, "jx"), "one two\n|\n  three\nfour");
-        assert_eq!(long(text, "yyjp"), "one two\n\n|one two\n  three\nfour");
-        assert_eq!(long(text, "ddGp"), "\n  three\nfour\n|one two");
-        assert_eq!(long(text, "jjI> \x1b"), "one two\n\n  >| three\nfour");
-        assert_eq!(long(text, "Aa\nb\x1b"), "one twoa\n|b\n\n  three\nfour");
-        assert_eq!(long(text, "onew\x1b"), "one two\nne|w\n\n  three\nfour");
-        assert_eq!(long(text, "jjOnew\x1b"), "one two\n\nne|w\n  three\nfour");
-        assert_eq!(long(text, "jjJ"), "one two\n\n  three| four");
-        assert_eq!(long(text, "Vjd"), "  |three\nfour");
-        assert_eq!(long(text, "jjccx\x1bu"), "one two\n\n|  three\nfour");
-        assert_eq!(long(text, "wdiw"), "one| \n\n  three\nfour");
-        assert_eq!(long(text, "fo"), "|one two\n\n  three\nfour".replace("|one two", "one tw|o"));
-        assert_eq!(long(text, "fr"), "|one two\n\n  three\nfour");
-    }
-
-    #[test]
-    fn only_a_deliberate_key_sends_several_lines() {
-        let mut e = Edit::long("hi".into());
-        assert_eq!(e.key(KeyEvent::from(KeyCode::Enter)), Event::Changed);
-        assert_eq!(e.text, "hi\n");
-        for mode in [Mode::Insert, Mode::Normal] {
-            assert_eq!(e.mode, mode);
-            assert_eq!(e.key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)), Event::Submit);
-            assert_eq!(e.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT)), Event::Submit);
-            e.key(KeyEvent::from(KeyCode::Esc));
-        }
-        assert_eq!(e.key(KeyEvent::from(KeyCode::Enter)), Event::Stay);
-        assert_eq!(e.text, "hi\n");
-        let mut one = Edit::new("hi".into(), true);
-        assert_eq!(one.key(KeyEvent::from(KeyCode::Enter)), Event::Submit);
-        assert_eq!(one.key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)), Event::Stay);
-        assert_eq!(run("one two", "jkGggx").text, "ne two");
     }
 
     #[test]

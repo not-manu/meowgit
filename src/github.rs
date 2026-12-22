@@ -1,38 +1,10 @@
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use crate::ci::{Ci, Place, Row, Run, State, Step};
 use crate::edit::Edit;
-use crate::gh::{self, Fetch, Trouble};
+use crate::gh::Trouble;
 use crate::logs::{self, Log, News};
-use crate::threads::{Kind, Threads};
-
-pub const SIGNATURE: &str = "<sub>sent with [meowgit](https://github.com/not-manu/meowgit)</sub>";
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Tab {
-    Actions,
-    Prs,
-    Issues,
-}
-
-impl Tab {
-    pub const ALL: [Tab; 3] = [Tab::Actions, Tab::Prs, Tab::Issues];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Tab::Actions => "actions",
-            Tab::Prs => "prs",
-            Tab::Issues => "issues",
-        }
-    }
-
-    pub fn next(self, forward: bool) -> Tab {
-        let i = Tab::ALL.iter().position(|t| *t == self).unwrap_or(0);
-        Tab::ALL[(i + if forward { 1 } else { Tab::ALL.len() - 1 }) % Tab::ALL.len()]
-    }
-}
 
 pub struct RunView {
     pub id: u64,
@@ -157,47 +129,18 @@ impl LogView {
     }
 }
 
-#[derive(Clone, PartialEq, Debug)]
-pub struct Reply {
-    pub kind: Kind,
-    pub number: u64,
-    pub title: String,
-}
-
-impl Reply {
-    pub fn key(&self) -> (Kind, u64) {
-        (self.kind, self.number)
-    }
-}
-
-struct Sending {
-    reply: Reply,
-    text: String,
-    body: String,
-    rx: Fetch,
-}
-
-#[derive(Default)]
 pub struct Polled {
     pub ci: bool,
-    pub view: bool,
     pub log: bool,
-    pub sent: bool,
 }
 
 pub struct Github {
     pub slug: Option<String>,
     pub ci: Ci,
-    pub tab: Tab,
     pub run_sel: usize,
     pub run: Option<RunView>,
     pub log: Option<LogView>,
-    pub prs: Threads,
-    pub issues: Threads,
     pub login: bool,
-    pub unsent: Option<(Reply, String)>,
-    pub drafts: HashMap<(Kind, u64), String>,
-    sending: Option<Sending>,
     dir: PathBuf,
 }
 
@@ -205,47 +148,17 @@ impl Github {
     pub fn new(slug: Option<String>, dir: PathBuf) -> Self {
         Github {
             ci: Ci::new(slug.clone(), dir.clone()),
-            prs: Threads::new(Kind::Pr, slug.clone(), dir.clone()),
-            issues: Threads::new(Kind::Issue, slug.clone(), dir.clone()),
             slug,
             dir,
-            tab: Tab::Actions,
             run_sel: 0,
             run: None,
             log: None,
             login: false,
-            unsent: None,
-            drafts: HashMap::new(),
-            sending: None,
-        }
-    }
-
-    pub fn threads(&self) -> Option<&Threads> {
-        match self.tab {
-            Tab::Actions => None,
-            Tab::Prs => Some(&self.prs),
-            Tab::Issues => Some(&self.issues),
-        }
-    }
-
-    pub fn threads_mut(&mut self) -> Option<&mut Threads> {
-        match self.tab {
-            Tab::Actions => None,
-            Tab::Prs => Some(&mut self.prs),
-            Tab::Issues => Some(&mut self.issues),
-        }
-    }
-
-    pub fn open_tab(&mut self, tab: Tab) {
-        self.tab = tab;
-        self.log = None;
-        if let Some(threads) = self.threads_mut() {
-            threads.open();
         }
     }
 
     pub fn trouble(&self) -> Option<&Trouble> {
-        self.threads().map_or(self.ci.trouble.as_ref(), |t| t.trouble.as_ref())
+        self.ci.trouble.as_ref()
     }
 
     pub fn blocked(&self) -> Option<&Trouble> {
@@ -253,25 +166,16 @@ impl Github {
     }
 
     pub fn len(&self) -> usize {
-        match self.threads() {
-            _ if self.blocked().is_some() => 0,
-            Some(threads) => threads.items.len(),
-            None => self.ci.runs.len(),
-        }
+        if self.blocked().is_some() { 0 } else { self.ci.runs.len() }
     }
 
     pub fn sel(&self) -> usize {
-        self.threads().map_or(self.run_sel, |t| t.sel)
+        self.run_sel
     }
 
     pub fn select(&mut self, i: usize) -> bool {
         let i = i.min(self.len().saturating_sub(1));
-        let sel = match self.tab {
-            Tab::Actions => &mut self.run_sel,
-            Tab::Prs => &mut self.prs.sel,
-            Tab::Issues => &mut self.issues.sel,
-        };
-        let changed = std::mem::replace(sel, i) != i;
+        let changed = std::mem::replace(&mut self.run_sel, i) != i;
         if changed {
             self.log = None;
         }
@@ -283,9 +187,6 @@ impl Github {
     }
 
     pub fn load_view(&mut self) {
-        if let Some(threads) = self.threads_mut() {
-            return threads.load_view();
-        }
         let run = self.selected_run().map(|r| (r.id, r.title.clone()));
         self.run = run.map(|(id, title)| {
             let at = self.run.as_ref().filter(|r| r.id == id).and_then(|r| r.at);
@@ -294,10 +195,9 @@ impl Github {
     }
 
     pub fn view_len(&self) -> usize {
-        match (self.threads(), &self.log) {
-            (Some(threads), _) => threads.rows().len(),
-            (None, Some(log)) => log.len(),
-            (None, None) => self.run.as_ref().map_or(0, |r| r.rows.len() + 2),
+        match &self.log {
+            Some(log) => log.len(),
+            None => self.run.as_ref().map_or(0, |r| r.rows.len() + 2),
         }
     }
 
@@ -335,62 +235,17 @@ impl Github {
 
     pub fn refresh(&mut self, force: bool) {
         self.ci.refresh(force);
-        if let Some(threads) = self.threads_mut() {
-            threads.refresh(force);
-        }
     }
 
     pub fn retry(&mut self) {
         self.ci.retry();
-        for threads in [&mut self.prs, &mut self.issues] {
-            threads.retry();
-        }
-    }
-
-    pub fn send(&mut self, reply: Reply, text: String, signed: bool) {
-        let Some(slug) = self.slug.clone() else { return };
-        let args = [reply.kind.command(), "comment", &reply.number.to_string(), "-R", &slug, "--body-file", "-"].map(String::from);
-        let body = if signed { format!("{}\n\n{SIGNATURE}\n", text.trim_end()) } else { text.clone() };
-        self.sending = Some(Sending { rx: gh::send(args.to_vec(), body.clone()), reply, text, body });
-    }
-
-    pub fn sending(&self) -> Option<&Reply> {
-        self.sending.as_ref().map(|s| &s.reply)
-    }
-
-    fn poll_reply(&mut self) -> bool {
-        let result = match self.sending.as_ref().map(|s| s.rx.try_recv()) {
-            None | Some(Err(TryRecvError::Empty)) => return false,
-            Some(Err(TryRecvError::Disconnected)) => Err(Trouble::Failed("gh crashed".into())),
-            Some(Ok(result)) => result,
-        };
-        let Some(Sending { reply, text, body, .. }) = self.sending.take() else { return false };
-        match result {
-            Ok(_) => {
-                let threads = if reply.kind == Kind::Pr { &mut self.prs } else { &mut self.issues };
-                threads.add_comment(reply.number, &body);
-                self.threads().is_some_and(|t| t.kind == reply.kind && t.selected().is_some_and(|t| t.number == reply.number))
-            }
-            Err(trouble) => {
-                self.unsent = Some((reply.clone(), format!("not sent, {}", trouble.why())));
-                self.drafts.insert(reply.key(), text);
-                false
-            }
-        }
     }
 
     pub fn poll(&mut self, reading: bool) -> Polled {
-        let sent = self.poll_reply();
         let run = self.selected_run().filter(|_| reading || self.run_sel > 0).map(|r| r.id);
         let ci = self.ci.poll();
         self.follow(run);
-        let (prs, issues) = (self.prs.poll(), self.issues.poll());
-        let view = match self.tab {
-            Tab::Actions => ci,
-            Tab::Prs => prs || sent,
-            Tab::Issues => issues || sent,
-        };
-        Polled { ci, view, sent, log: self.log.as_mut().is_some_and(LogView::poll) }
+        Polled { ci, log: self.log.as_mut().is_some_and(LogView::poll) }
     }
 
     fn follow(&mut self, run: Option<u64>) {
@@ -399,12 +254,11 @@ impl Github {
     }
 
     pub fn fetching(&self) -> bool {
-        self.threads().map_or(self.ci.fetching(), Threads::fetching)
+        self.ci.fetching()
     }
 
     pub fn busy(&self) -> bool {
-        let reading = self.log.as_ref().is_some_and(|l| l.rx.is_some());
-        self.ci.busy() || self.prs.busy() || self.issues.busy() || self.sending.is_some() || self.unsent.is_some() || reading
+        self.ci.busy() || self.log.as_ref().is_some_and(|l| l.rx.is_some())
     }
 }
 
@@ -419,10 +273,6 @@ mod tests {
     fn row(name: &str, state: State, place: Option<(u64, Option<usize>)>) -> Option<Row> {
         let step = Step { name: name.into(), state, started: 0, completed: 0 };
         Some(Row { depth: 1, step, extra: String::new(), place: place.map(|(job, step)| Place { job, step }) })
-    }
-
-    fn reply() -> Reply {
-        Reply { kind: Kind::Pr, number: 12, title: "fix".into() }
     }
 
     #[test]
@@ -451,16 +301,6 @@ mod tests {
     }
 
     #[test]
-    fn tabs_wrap_around() {
-        let mut tab = Tab::ALL[0];
-        for _ in Tab::ALL {
-            assert_eq!(tab.next(true).next(false), tab);
-            tab = tab.next(true);
-        }
-        assert_eq!(tab, Tab::ALL[0]);
-    }
-
-    #[test]
     fn cursor_starts_at_the_failure_and_stays_on_its_step() {
         let rows = vec![
             row("ci", State::Failure, None),
@@ -484,19 +324,6 @@ mod tests {
         assert_eq!(view.cursor(), Some(7));
         assert!(!view.choose(2) && view.choose(2) && !view.choose(1) && view.cursor() == Some(2));
         assert_eq!(RunView { id: 1, title: String::new(), rows: vec![row("ci", State::Failure, None)], at: None }.cursor(), None);
-    }
-
-    #[test]
-    fn failed_reply_is_kept_with_its_text() {
-        let mut github = Github::new(None, PathBuf::new());
-        let (tx, rx) = std::sync::mpsc::channel();
-        github.sending = Some(Sending { reply: reply(), text: "my\nwords".into(), body: "my\nwords\nsigned".into(), rx });
-        assert!(!github.poll(false).sent && github.busy());
-        tx.send(Err(Trouble::Offline)).unwrap();
-        github.poll(false);
-        assert!(github.sending().is_none());
-        assert_eq!(github.unsent, Some((reply(), "not sent, can't reach github".into())));
-        assert_eq!(github.drafts.get(&reply().key()).map(String::as_str), Some("my\nwords"));
     }
 
     #[test]

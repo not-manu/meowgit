@@ -30,6 +30,5 @@ Press `,` in the app to change them. They're saved in `~/.config/meowgit/config.
 | `icons` | `true` | file icons |
 | `avatars` | `true` | profile pictures instead of letters |
 | `hints` | `true` | keys in the bottom bar |
-| `signature` | `false` | adds "sent with meowgit" to GitHub replies |
 
 Icons need a [Nerd Font](https://www.nerdfonts.com). Ghostty and Kitty have the symbols built in.

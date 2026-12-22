@@ -80,8 +80,7 @@ impl App {
         let Some(popup) = self.popup.as_mut() else { return };
         match popup.key(key) {
             Outcome::Stay => {}
-            Outcome::Close => self.close_popup(),
-            Outcome::Run(Action::Reply(reply), text) => self.send_reply(reply, text),
+            Outcome::Close => self.popup = None,
             Outcome::Run(action, text) => {
                 self.poll_index(true);
                 self.popup = None;
@@ -93,7 +92,6 @@ impl App {
                         self.repo.discard(&files.iter().collect::<Vec<_>>(), unstaged_only)
                     }
                     Action::DiscardLines(ref patch) => return self.discard_picked(patch),
-                    Action::Reply(_) => Ok(()),
                 };
                 if let Err(e) = result {
                     self.error = Some(e.to_string());

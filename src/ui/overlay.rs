@@ -1,4 +1,4 @@
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::KeyCode;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -6,14 +6,12 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
-use super::bar::hint_spans;
 use super::cats::sad_cat;
-use super::input::{edit_rows, edit_spans};
+use super::input::edit_spans;
 use super::millis;
-use crate::app::{App, Hits};
-use crate::config::SIGNATURE;
+use crate::app::Hits;
 use crate::edit::Mode;
-use crate::palette::{Do, Palette};
+use crate::palette::Palette;
 use crate::popup::{Action, Popup};
 use crate::text::{prefix, wrap};
 use crate::theme::*;
@@ -82,9 +80,8 @@ pub(super) fn draw_palette(f: &mut Frame, palette: &Palette, screen: Rect, hits:
     }
 }
 
-pub(super) fn draw_popup(f: &mut Frame, app: &App, popup: &Popup, error: Option<&str>, screen: Rect, hits: &mut Hits) {
-    let reply = matches!(popup, Popup::Input { edit, .. } if edit.lines);
-    let width = if reply { 88 } else { 64 }.min(screen.width.saturating_sub(4));
+pub(super) fn draw_popup(f: &mut Frame, popup: &Popup, error: Option<&str>, screen: Rect, hits: &mut Hits) {
+    let width = 64.min(screen.width.saturating_sub(4));
     let inner = width.saturating_sub(4) as usize;
     let (title, action) = match popup {
         Popup::Menu { title, items, sel } => (title, items.get(*sel).map(|i| &i.action)),
@@ -105,14 +102,6 @@ pub(super) fn draw_popup(f: &mut Frame, app: &App, popup: &Popup, error: Option<
                 lines.push(if i == *sel { line.style(Style::new().bg(UI_2)) } else { line });
             }
         }
-        Popup::Input { edit, .. } if reply => {
-            let (rows, at) = edit_rows(edit, inner, (screen.height as usize / 3).clamp(4, 14), "write a reply, markdown works");
-            cursor = at.map(|(x, y)| (2 + x, y + lines.len() as u16));
-            lines.extend(rows.into_iter().map(|l| Line::from([vec![Span::raw("  ")], l.spans].concat())));
-            if app.config.on(&SIGNATURE) {
-                lines.push(Line::styled("  ends with \"sent with meowgit\"", Style::new().fg(TX2)));
-            }
-        }
         Popup::Input { edit, action, .. } => {
             let placeholder = if matches!(action, Action::Commit) { "describe your changes" } else { "commit message" };
             let (spans, x) = edit_spans(edit, inner, placeholder);
@@ -123,7 +112,6 @@ pub(super) fn draw_popup(f: &mut Frame, app: &App, popup: &Popup, error: Option<
     lines.push(Line::raw(""));
     if let Some(e) = error {
         lines.extend(wrap(e, inner).into_iter().map(|r| Line::styled(format!("  {}", &e[r]), Style::new().fg(RED))));
-        lines.extend(reply.then(Line::default));
     }
     let buttons = lines.len() as u16;
     lines.push(Line::raw(""));
@@ -138,20 +126,16 @@ pub(super) fn draw_popup(f: &mut Frame, app: &App, popup: &Popup, error: Option<
     };
     let primary = if empty { Style::new().fg(TX2).bg(off) } else { super::button().bg(fill) };
     let right = area.right().saturating_sub(2);
-    let mut button = |label: String, style: Style, key: KeyEvent, y: u16, end: u16| {
+    let mut button = |label: String, style: Style, code: KeyCode, y: u16, end: u16| {
         let width = label.width() as u16;
         let spot = Rect { x: end.saturating_sub(width), width, ..row(y) };
         f.render_widget(Paragraph::new(Span::styled(label, style)), spot);
-        match key.modifiers.is_empty() {
-            true => hits.keys.push((spot, key.code)),
-            false => hits.spots.push((spot, Do::Key(key))),
-        }
+        hits.keys.push((spot, code));
         spot.x
     };
-    let go = if reply { KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL) } else { KeyEvent::from(KeyCode::Enter) };
-    let x = button(format!(" {verb} "), primary, go, buttons, right);
-    button(" cancel ".into(), Style::new().fg(TX2), KeyEvent::from(KeyCode::Esc), buttons, x.saturating_sub(1));
-    button("esc".into(), Style::new().fg(TX3), KeyEvent::from(KeyCode::Esc), 0, right);
+    let x = button(format!(" {verb} "), primary, KeyCode::Enter, buttons, right);
+    button(" cancel ".into(), Style::new().fg(TX2), KeyCode::Esc, buttons, x.saturating_sub(1));
+    button("esc".into(), Style::new().fg(TX3), KeyCode::Esc, 0, right);
     if let Popup::Input { edit, .. } = popup
         && edit.modal
     {
@@ -160,15 +144,11 @@ pub(super) fn draw_popup(f: &mut Frame, app: &App, popup: &Popup, error: Option<
             Mode::Normal => (" NOR ", BLUE),
             Mode::Visual => (" VIS ", PURPLE),
         };
-        let mut spans = vec![Span::styled(label, Style::new().fg(BLACK).bg(color).bold()), Span::styled(format!("  {}", edit.pending), Style::new().fg(TX2))];
-        if reply && edit.pending.is_empty() {
-            let keys: &[(&str, &str)] = if edit.mode == Mode::Insert { &[("ctrl-s", "send"), ("enter", "new line")] } else { &[("ctrl-s", "send"), ("i", "write"), ("esc", "close")] };
-            spans.pop();
-            spans.push(Span::raw(" "));
-            spans.extend(hint_spans(keys));
-        }
-        let room = if reply { x.saturating_sub(area.x + 12) } else { 16 };
-        f.render_widget(Paragraph::new(Line::from(spans)), Rect { x: area.x + 2, width: room, ..row(buttons) });
+        let line = Line::from(vec![
+            Span::styled(label, Style::new().fg(BLACK).bg(color).bold()),
+            Span::styled(format!("  {}", edit.pending), Style::new().fg(TX2)),
+        ]);
+        f.render_widget(Paragraph::new(line), Rect { x: area.x + 2, width: 16, ..row(buttons) });
     }
     hits.popup = Some(area);
     if let Some((x, y)) = cursor {

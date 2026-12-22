@@ -2,7 +2,6 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::config::Setting;
 use crate::edit::{Edit, Event};
-use crate::github::Tab;
 
 #[derive(Clone)]
 pub enum Do {
@@ -12,7 +11,6 @@ pub enum Do {
     Themes,
     ShowTheme(String),
     SaveTheme(&'static str),
-    Tab(Tab),
     Step(usize),
 }
 

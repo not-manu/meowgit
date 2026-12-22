@@ -45,28 +45,6 @@ pub fn wrap(text: &str, width: usize) -> Vec<Range<usize>> {
     rows
 }
 
-pub fn unescape(field: &str) -> String {
-    let mut out = String::with_capacity(field.len());
-    let mut chars = field.chars();
-    while let Some(ch) = chars.next() {
-        match (ch, ch == '\\') {
-            (_, true) => match chars.next() {
-                Some('n') => out.push('\n'),
-                Some('t') => out.push_str("    "),
-                Some('r') | None => {}
-                Some(other) => out.push(other),
-            },
-            _ if ch.is_control() => {}
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
-pub fn one_line(field: &str) -> String {
-    unescape(field).split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,12 +68,5 @@ mod tests {
         for text in ["", "short", "a much longer title", "❤️❤️❤️❤️❤️", "日本語のタイトル", "👩‍👩‍👧 family", "1️⃣2️⃣3️⃣4️⃣5️⃣6️⃣"] {
             assert_eq!(fit(text, 7).width(), 7, "{text}");
         }
-    }
-
-    #[test]
-    fn unescapes_tsv_fields_and_drops_control_characters() {
-        assert_eq!(unescape(r"a\nb\\nc\td\r"), "a\nb\\nc    d");
-        assert_eq!(unescape("\u{1b}[31mred"), "[31mred");
-        assert_eq!(one_line(r" two\n words\t"), "two words");
     }
 }

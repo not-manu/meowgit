@@ -4,10 +4,8 @@ use super::{App, Focus, View};
 use crate::ci::State;
 use crate::edit::{Edit, Event};
 use crate::gh::{self, Trouble};
-use crate::github::{Find, Reply, Tab, Text};
-use crate::highlight::Lang;
+use crate::github::{Find, Text};
 use crate::palette::{Command, Do};
-use crate::popup::{Action, Popup};
 
 const LEAD: usize = 3;
 
@@ -16,9 +14,6 @@ impl App {
         let in_log = self.github.log.is_some();
         match key.code {
             KeyCode::Enter if self.github.blocked().is_some() => self.connect(),
-            KeyCode::Char('[') => self.open_tab(self.github.tab.next(false)),
-            KeyCode::Char(']') => self.open_tab(self.github.tab.next(true)),
-            KeyCode::Char('c') => self.start_reply(),
             KeyCode::Char('/') if in_log => {
                 if let Some(log) = self.github.log.as_mut().filter(|l| l.log().is_some()) {
                     log.find = Some(Find { input: Edit::new(String::new(), false), typing: true, hits: Vec::new() });
@@ -46,8 +41,8 @@ impl App {
         if self.github.blocked().is_some() {
             return vec![key("enter", "connect github", KeyCode::Enter)];
         }
-        let mut list = match (self.github.tab, &self.github.log) {
-            (Tab::Actions, Some(log)) => {
+        match &self.github.log {
+            Some(log) => {
                 let mut list = vec![
                     key("e", "next error", KeyCode::Char('e')),
                     key("E", "previous error", KeyCode::Char('E')),
@@ -59,25 +54,10 @@ impl App {
                 list.extend([key("esc", "back to jobs", KeyCode::Esc), key("o", "open job on github", KeyCode::Char('o'))]);
                 list
             }
-            (Tab::Actions, None) if self.focus == Focus::Diff => {
+            None if self.focus == Focus::Diff => {
                 vec![key("enter", "show log", KeyCode::Enter), key("o", "open job on github", KeyCode::Char('o')), key("esc", "back to runs", KeyCode::Esc)]
             }
-            (Tab::Actions, None) => vec![key("enter", "show jobs", KeyCode::Enter), key("o", "open run on github", KeyCode::Char('o'))],
-            (Tab::Prs, _) => vec![key("enter", "read pr", KeyCode::Enter), key("c", "reply to pr", KeyCode::Char('c')), key("o", "open pr on github", KeyCode::Char('o'))],
-            (Tab::Issues, _) => vec![key("enter", "read issue", KeyCode::Enter), key("c", "reply to issue", KeyCode::Char('c')), key("o", "open issue on github", KeyCode::Char('o'))],
-        };
-        list.extend(Tab::ALL.into_iter().filter(|t| *t != self.github.tab).map(|t| {
-            let shortcut = if t == self.github.tab.next(true) { "]" } else { "[" };
-            Command { note: "github tab", ..Command::new(shortcut, t.name(), Do::Tab(t)) }
-        }));
-        list
-    }
-
-    pub(super) fn open_tab(&mut self, tab: Tab) {
-        self.switch(View::Github);
-        if self.github.tab != tab {
-            self.github.open_tab(tab);
-            self.load_diff();
+            None => vec![key("enter", "show jobs", KeyCode::Enter), key("o", "open run on github", KeyCode::Char('o'))],
         }
     }
 
@@ -85,12 +65,6 @@ impl App {
         let github = &self.github;
         let run = match self.view {
             View::Github => {
-                if let (Some(threads), Some(slug)) = (github.threads(), &github.slug) {
-                    if let Some(thread) = threads.selected() {
-                        gh::detach("gh", &[threads.kind.command(), "view", &thread.number.to_string(), "-R", slug, "--web"]);
-                    }
-                    return;
-                }
                 let job = github.log.as_ref().map(|l| l.job).or_else(|| github.run.as_ref().filter(|_| self.on_steps())?.place().map(|p| p.job));
                 if let Some(job) = job {
                     return github.ci.open_job(job);
@@ -114,41 +88,17 @@ impl App {
         }
     }
 
-    pub fn lay_out_github(&mut self, width: u16) {
-        if self.view != View::Github {
-            return;
-        }
-        let highlight = &mut self.highlight;
-        if let Some(threads) = self.github.threads_mut() {
-            threads.lay_out(width as usize, &mut |name, code| highlight.request(language(name), code.as_bytes()));
-            self.scroll = self.scroll.min(threads.rows().len().saturating_sub(1));
-        }
-    }
-
     pub(super) fn poll_github(&mut self) -> bool {
         let polled = self.github.poll(self.view == View::Github && self.focus == Focus::Diff);
-        if polled.view && self.view == View::Github {
+        if polled.ci && self.view == View::Github {
             self.reload_keep();
             if self.on_steps() && self.focus == Focus::Diff && !self.github.run.as_ref().is_some_and(|r| r.moved()) {
                 self.show_step();
             }
         }
-        if polled.sent && self.view == View::Github {
-            self.lay_out_github(self.hits.diff.width);
-            self.scroll = self.last_page();
-        }
         if polled.log && let Some(log) = &mut self.github.log {
             let line = log.land();
             self.show_line(line);
-        }
-        if self.popup.is_none()
-            && self.palette.is_none()
-            && !self.finding()
-            && !self.search.as_ref().is_some_and(|s| s.typing)
-            && let Some((reply, why)) = self.github.unsent.take()
-        {
-            self.open_reply(reply);
-            self.error = Some(why);
         }
         polled.ci
     }
@@ -168,7 +118,7 @@ impl App {
     }
 
     pub(super) fn on_steps(&self) -> bool {
-        self.view == View::Github && self.github.tab == Tab::Actions && self.github.log.is_none() && self.github.blocked().is_none()
+        self.view == View::Github && self.github.log.is_none() && self.github.blocked().is_none()
     }
 
     pub(super) fn step_by(&mut self, delta: isize) {
@@ -251,50 +201,4 @@ impl App {
             log.find = None;
         }
     }
-
-    fn start_reply(&mut self) {
-        let Some(threads) = self.github.threads() else { return };
-        let Some(thread) = threads.selected().filter(|_| self.github.blocked().is_none()) else { return };
-        if self.github.sending().is_some() {
-            self.error = Some("still sending your last reply".into());
-            return;
-        }
-        self.open_reply(Reply { kind: threads.kind, number: thread.number, title: thread.title.clone() });
-    }
-
-    fn open_reply(&mut self, reply: Reply) {
-        let text = self.github.drafts.get(&reply.key()).cloned().unwrap_or_default();
-        self.popup = Some(Popup::Input { title: format!("reply to #{} {}", reply.number, reply.title), edit: Edit::long(text), action: Action::Reply(reply) });
-    }
-
-    pub(super) fn send_reply(&mut self, reply: Reply, text: String) {
-        self.popup = None;
-        self.github.drafts.remove(&reply.key());
-        self.github.send(reply, text, self.config.on(&crate::config::SIGNATURE));
-    }
-
-    pub(super) fn close_popup(&mut self) {
-        if let Some(Popup::Input { edit, action: Action::Reply(reply), .. }) = self.popup.take() {
-            match edit.text.trim().is_empty() {
-                true => self.github.drafts.remove(&reply.key()),
-                false => self.github.drafts.insert(reply.key(), edit.text),
-            };
-        }
-    }
-}
-
-fn language(name: &str) -> Option<Lang> {
-    let name = name.to_ascii_lowercase();
-    let extension = match name.as_str() {
-        "rust" => "rs",
-        "typescript" => "ts",
-        "javascript" | "node" => "js",
-        "python" | "python3" => "py",
-        "golang" => "go",
-        "shell" | "console" | "shellsession" | "fish" => "sh",
-        "markdown" => "md",
-        "latex" => "tex",
-        other => other,
-    };
-    Lang::detect(&format!(".{extension}"))
 }

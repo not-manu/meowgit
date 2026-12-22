@@ -963,7 +963,6 @@ impl App {
             KeyCode::Char('u') if ctrl => self.move_by(-half),
             KeyCode::Char('e') if ctrl => self.scroll_by(1),
             KeyCode::Char('y') if ctrl => self.scroll_by(-1),
-            KeyCode::Char('q') if self.github.sending().is_some() => self.error = Some("still sending your reply, ctrl-c quits anyway".into()),
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Char('?') => self.palette = Some(Palette::new(Page::new("commands", self.commands()))),
             KeyCode::Char(',') => self.run(Do::Settings),

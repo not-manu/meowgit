@@ -7,45 +7,30 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
 use super::cats::{github_cat, sad_cat};
-use super::{button, draw_rows, logs, millis, pulse, spans_width, threads};
+use super::{button, draw_rows, logs, millis, pulse};
 use crate::app::{App, Focus, Hits};
 use crate::ci::{self, State};
 use crate::format::ago;
 use crate::gh::Trouble;
-use crate::github::{Github, Tab};
+use crate::github::Github;
 use crate::palette::Do;
 use crate::text::{fit, prefix, wrap};
 use crate::theme::*;
 
-pub(super) const WIDE: usize = 56;
-
-pub(super) fn tab_spans(app: &App, x: u16, y: u16, hits: &mut Hits) -> Vec<Span<'static>> {
-    let mut spans: Vec<Span> = Vec::new();
-    for tab in Tab::ALL {
-        let style = if tab == app.github.tab { Style::new().fg(TAB).bg(UI) } else { Style::new().fg(TX2) };
-        let span = Span::styled(format!(" {} ", tab.name()), style);
-        hits.spots.push((Rect { x: x + spans_width(&spans) as u16, y, width: span.width() as u16, height: 1 }, Do::Tab(tab)));
-        spans.push(span);
-    }
-    spans
-}
+const WIDE: usize = 56;
 
 pub(super) fn draw_list(f: &mut Frame, app: &App, cursor: Color, area: Rect, top: usize) {
     if app.github.len() == 0 {
         let note = Line::styled(format!("  {}", list_note(&app.github)), Style::new().fg(TX2));
         return f.render_widget(Paragraph::new(note), area);
     }
-    match app.github.threads() {
-        Some(threads) => threads::draw_list(f, threads, cursor, area, top),
-        None => draw_runs(f, app, cursor, area, top),
-    }
+    draw_runs(f, app, cursor, area, top);
 }
 
 pub(super) fn title(app: &App, width: usize) -> String {
-    let title = match (&app.github.log, app.github.threads().and_then(|t| t.selected()), &app.github.run) {
-        (Some(log), ..) => logs::title(log, app.scroll),
-        (_, Some(thread), _) if app.scroll > 0 => format!("  #{} {}", thread.number, thread.title),
-        (_, None, Some(run)) if app.scroll > 0 => format!("  {}", run.title),
+    let title = match (&app.github.log, &app.github.run) {
+        (Some(log), _) => logs::title(log, app.scroll),
+        (None, Some(run)) if app.scroll > 0 => format!("  {}", run.title),
         _ => String::new(),
     };
     title[..prefix(&title, width)].to_string()
@@ -62,10 +47,9 @@ pub(super) fn draw_view(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
     if let Some(trouble) = app.github.blocked() {
         return draw_connect(f, trouble, area, hits);
     }
-    match (app.github.threads(), &app.github.log) {
-        (Some(threads), _) if !threads.items.is_empty() => threads::draw_page(f, app, threads.rows(), area),
-        (None, Some(log)) => logs::draw(f, app, log, area),
-        (None, None) if app.github.run.is_some() && !app.github.ci.runs.is_empty() => draw_run(f, app, area, hits),
+    match &app.github.log {
+        Some(log) => logs::draw(f, app, log, area),
+        None if app.github.run.is_some() && !app.github.ci.runs.is_empty() => draw_run(f, app, area, hits),
         _ => {
             let (note, detail) = view_note(&app.github);
             draw_note(f, &note, &detail, area);
@@ -73,29 +57,21 @@ pub(super) fn draw_view(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
     }
 }
 
-fn list_note(github: &Github) -> &'static str {
-    let (loaded, enabled) = github.threads().map_or((github.ci.loaded, true), |t| (t.loaded, t.enabled));
-    match (github.trouble(), github.tab) {
-        (Some(trouble @ (Trouble::Missing | Trouble::LoggedOut)), _) => if *trouble == Trouble::Missing { "github cli not installed" } else { "github cli not logged in" },
-        (Some(Trouble::Offline), _) => "can't reach github",
-        (Some(Trouble::NoAccess(_)), _) => "no access to this repo",
-        (Some(Trouble::Failed(_)), Tab::Actions) => "couldn't load runs",
-        (Some(Trouble::Failed(_)), Tab::Prs) => "couldn't load prs",
-        (Some(Trouble::Failed(_)), Tab::Issues) => "couldn't load issues",
-        (None, Tab::Actions) => if loaded { "no runs yet" } else { "loading runs" },
-        (None, Tab::Prs) => if loaded { "no prs yet" } else { "loading prs" },
-        (None, Tab::Issues) if !enabled => "issues are turned off",
-        (None, Tab::Issues) => if loaded { "no issues yet" } else { "loading issues" },
+fn list_note(github: &Github) -> &str {
+    match github.trouble() {
+        Some(Trouble::Failed(_)) => "couldn't load runs",
+        Some(Trouble::NoAccess(_)) => "no access to this repo",
+        Some(trouble) => trouble.why(),
+        None if github.ci.loaded => "no runs yet",
+        None => "loading runs",
     }
 }
 
 fn view_note(github: &Github) -> (String, String) {
-    let slug = github.slug.as_deref().unwrap_or("this repo");
     match github.trouble() {
-        Some(Trouble::NoAccess(why)) => (format!("no access to {slug}"), why.clone()),
+        Some(Trouble::NoAccess(why)) => (format!("no access to {}", github.slug.as_deref().unwrap_or("this repo")), why.clone()),
         Some(Trouble::Failed(why)) => (list_note(github).into(), why.clone()),
         Some(Trouble::Offline) => (list_note(github).into(), "r tries again".into()),
-        _ if !github.issues.enabled && github.tab == Tab::Issues => (format!("issues are turned off for {slug}"), String::new()),
         _ => (list_note(github).into(), String::new()),
     }
 }

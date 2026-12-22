@@ -29,9 +29,6 @@ impl App {
             return;
         }
         if self.popup.is_some() {
-            if let Some((_, what)) = self.hits.spots.iter().find(|(r, _)| r.contains(at)) {
-                return self.run(what.clone());
-            }
             if matches!(self.popup, Some(Popup::Menu { .. })) && !self.hits.popup.is_some_and(|r| r.contains(at)) {
                 self.popup = None;
             }

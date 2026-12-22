@@ -190,7 +190,6 @@ impl Palette {
             (TX, self.text),
             (TX2, muted),
             (TX3, faint),
-            (TAB, mix(muted, self.text, 65)),
             (CYAN, cyan),
             (PURPLE, purple),
             (MAGENTA, magenta),
@@ -236,7 +235,7 @@ fn terminal() -> Theme {
     let roles = [(RED, Color::Red), (GREEN, Color::Green), (YELLOW, Color::Yellow), (BLUE, Color::Blue), (PURPLE, Color::LightBlue), (TX, Color::Reset)];
     let mut inks: Vec<(Color, Look)> = roles.into_iter().chain(BRANDS.into_iter().zip(brands)).map(|(role, color)| ink(role, color)).collect();
     inks.extend([TX2, TX3, GREY, UI].map(dim));
-    inks.extend([ink(TAB, Color::Reset), ink(PAPER, Color::Reset), ink(BLUE_DARK, Color::Blue), ink(Color::Reset, Color::Reset)]);
+    inks.extend([ink(PAPER, Color::Reset), ink(BLUE_DARK, Color::Blue), ink(Color::Reset, Color::Reset)]);
     inks.extend((0..BRANDS.len()).map(|i| ink(lane_color(i + BRANDS.len()), brands[i])));
     inks.extend(extension_colors().map(|color| ink(color, brands[nearest_brand(color)])));
     let mut fills: Vec<(Color, Look)> = [BLACK, PANEL, BUTTON_OFF].map(|role| ink(role, Color::Reset)).to_vec();

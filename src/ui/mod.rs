@@ -8,7 +8,6 @@ mod lists;
 mod logs;
 mod overlay;
 mod picker;
-mod threads;
 
 use crossterm::event::KeyCode;
 use ratatui::Frame;
@@ -20,7 +19,7 @@ use unicode_width::UnicodeWidthStr;
 
 use self::bar::draw_hints;
 use self::diff::draw_diff;
-use self::github::{draw_list, draw_view, tab_spans};
+use self::github::{draw_list, draw_view};
 use self::lists::{draw_branches, draw_commits, draw_tree, row_width};
 use self::overlay::{draw_palette, draw_popup};
 use crate::app::{App, Focus, Hits, PanelHit, View};
@@ -48,7 +47,6 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let widest = app.status.rows.iter().map(row_width).max().unwrap_or(0);
     let [inner, diff, status] = layout(f, widest);
     app.page = diff.height.saturating_sub(1) as usize;
-    app.lay_out_github(diff.width);
     let views = app.views();
     let weight = |v: &View| Constraint::Fill(if matches!(v, View::Branches | View::Github) { 1 } else { 2 });
     let panels = Layout::vertical(views.iter().map(weight)).split(inner);
@@ -60,8 +58,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     draw_hints(f, app, status, &mut hits);
     if let Some(popup) = &app.popup {
         hits.keys.clear();
-        hits.spots.clear();
-        draw_popup(f, app, popup, app.error.as_deref(), f.area(), &mut hits);
+        draw_popup(f, popup, app.error.as_deref(), f.area(), &mut hits);
     } else if let Some(palette) = &app.palette {
         draw_palette(f, palette, f.area(), &mut hits);
     }
@@ -78,7 +75,7 @@ fn draw_panel(f: &mut Frame, app: &App, view: View, area: Rect, hits: &mut Hits)
             Some(tree) => ("3", "commit files", tree.sel, tree.rows.len()),
             None => ("3", if app.histories.is_empty() { "commits" } else { "history" }, app.log.sel, app.log.commits.len()),
         },
-        View::Github => ("4", "github", app.github.sel(), app.github.len()),
+        View::Github => ("4", "github actions", app.github.sel(), app.github.len()),
     };
     let focus = match (active, &app.focus) {
         (true, Focus::List) => Some(true),
@@ -87,9 +84,6 @@ fn draw_panel(f: &mut Frame, app: &App, view: View, area: Rect, hits: &mut Hits)
     };
     let mut title = vec![Span::raw("  ")];
     title.extend(panel_title(n, name, focus));
-    if view == View::Github {
-        title.extend(tab_spans(app, area.x + spans_width(&title) as u16, area.y, hits));
-    }
     let loading = app.loading(view);
     if let Some(history) = app.histories.last().filter(|_| view == View::Log && app.log.open.is_none()) {
         let room = (area.width as usize).saturating_sub(spans_width(&title) + format!("  {len} of {len}").len().max(12) + 7);

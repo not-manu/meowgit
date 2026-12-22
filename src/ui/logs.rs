@@ -99,7 +99,7 @@ fn rows(cells: &[Cell], room: usize) -> Vec<&[Cell]> {
     rows
 }
 
-pub(super) fn spans_of(cells: impl Iterator<Item = Cell>) -> Vec<Span<'static>> {
+fn spans_of(cells: impl Iterator<Item = Cell>) -> Vec<Span<'static>> {
     let mut spans: Vec<Span<'static>> = Vec::new();
     for (ch, style) in cells {
         match spans.last_mut() {
