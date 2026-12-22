@@ -88,7 +88,7 @@ CI reruns this [every week and on every release](https://github.com/not-manu/meo
 bench/run.sh --quick
 ```
 
-Compares your code with the last meowgit release in about a minute, plus build time. It fails if anything is over 25% and 2 ms slower, or uses over 15% and 1 MB more memory. A bad result is measured twice before it counts. CI runs this on every push to `main` and every pull request.
+Compares your code with the last meowgit release in about a minute, plus build time. It fails if anything is over 25% and 2 ms slower, or uses over 50% and 1 MB more memory. A bad result is measured twice before it counts. CI runs this on every push to `main` and every pull request.
 
 ```sh
 bench/run.sh

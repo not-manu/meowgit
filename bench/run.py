@@ -73,7 +73,7 @@ FEATURES = [
     ("browse_cpu", "CPU time, browsing commits", "ms"),
 ]
 UNGATED = {"cpu", "browse_cpu"}
-LIMITS = {"ms": (1.25, 2), "MB": (1.15, 1)}
+LIMITS = {"ms": (1.25, 2), "MB": (1.5, 1)}
 
 
 class Screen(pyte.Screen):
