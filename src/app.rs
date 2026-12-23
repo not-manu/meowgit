@@ -592,7 +592,7 @@ impl App {
             file.colors = [&old, &new].map(|src| self.highlight.request(lang, src));
             diff::lines(&old, &new, self.files.len(), &mut self.diff);
             if source == Source::Staged && self.picking.as_ref() != Some(path) && !self.finds_removed(body) {
-                file.whole = diff::keep_result(&mut self.diff, body);
+                file.whole = diff::collapse(&mut self.diff, body);
             }
             file.lines.end = self.diff.len();
             self.files.push(file);

@@ -12,7 +12,7 @@ use super::millis;
 use crate::app::{App, View};
 use crate::ci::State;
 use crate::config::ICONS;
-use crate::diff::LineKind;
+use crate::diff::{LineKind, Mark};
 use crate::theme::{self, *};
 
 pub(super) fn title(app: &App) -> String {
@@ -24,6 +24,10 @@ pub(super) fn title(app: &App) -> String {
     }
 }
 
+fn path_icon(path: &str) -> Span<'static> {
+    icon_span(path.rsplit('/').next().unwrap_or(path))
+}
+
 pub(super) fn draw_diff(f: &mut Frame, app: &App, area: Rect) {
     if app.clean() {
         return draw_clean(f, app, area);
@@ -33,6 +37,7 @@ pub(super) fn draw_diff(f: &mut Frame, app: &App, area: Rect) {
     }
     let num =|n: Option<u32>| n.map_or("    ".to_string(), |n| format!("{n:>4}"));
     let stats = StatWidths::of(&app.diff);
+    let icons = app.config.on(&ICONS);
     let cols = BranchCols::of(app, area.width as usize);
     let first = app.scroll.min(app.diff.len());
     let (hunk, picked) = app.marked().unwrap_or_default();
@@ -49,7 +54,7 @@ pub(super) fn draw_diff(f: &mut Frame, app: &App, area: Rect) {
             LineKind::Title => Line::styled(l.text.as_str(), Style::new().fg(TX2).add_modifier(Modifier::BOLD)),
             LineKind::Message => Line::styled(l.text.as_str(), Style::new().fg(TX)),
             LineKind::File => {
-                let mut spans = if app.config.on(&ICONS) { vec![icon_span(l.text.rsplit('/').next().unwrap_or(&l.text))] } else { Vec::new() };
+                let mut spans = if icons { vec![path_icon(&l.text)] } else { Vec::new() };
                 spans.push(Span::styled(l.text.as_str(), Style::new().fg(BLUE).add_modifier(Modifier::BOLD)));
                 if let (Some(a), Some(d)) = (l.old, l.new) {
                     spans.push(Span::styled(format!("  +{a}"), Style::new().fg(GREEN)));
@@ -82,8 +87,10 @@ pub(super) fn draw_diff(f: &mut Frame, app: &App, area: Rect) {
             LineKind::Stat => {
                 let (a, d) = (l.old.unwrap_or(0), l.new.unwrap_or(0));
                 let total = l.file == usize::MAX;
+                let (margin, name) = l.text.split_at(2);
                 let mut spans = vec![
-                    Span::styled(l.text.as_str(), Style::new().fg(if total { TX2 } else { TX })),
+                    if icons && !total { path_icon(name.trim_end()) } else { Span::raw(margin) },
+                    Span::styled(name, Style::new().fg(if total { TX2 } else { TX })),
                     Span::styled(format!("  {:>w$}", format!("+{a}"), w = stats.add_width), Style::new().fg(GREEN)),
                     Span::styled(format!(" {:<w$}", format!("-{d}"), w = stats.del_width), Style::new().fg(RED)),
                 ];
@@ -101,11 +108,14 @@ pub(super) fn draw_diff(f: &mut Frame, app: &App, area: Rect) {
             LineKind::Hunk if hunk.contains(&(first + i)) => Line::styled(l.text.as_str(), Style::new().fg(TX).bg(UI)),
             LineKind::Info | LineKind::Hunk => Line::styled(l.text.as_str(), Style::new().fg(TX2)),
             LineKind::Context | LineKind::Add | LineKind::Del => {
-                let (sign, fg, bg, word_bg) = match l.kind {
-                    LineKind::Add => ("+", GREEN, ADD_BG, ADD_WORD_BG),
-                    LineKind::Del => ("-", RED, DEL_BG, DEL_WORD_BG),
-                    _ if hunk.contains(&(first + i)) => (" ", TX, UI_FAINT, UI_FAINT),
-                    _ => (" ", TX, PANEL, PANEL),
+                let plain = if hunk.contains(&(first + i)) { UI_FAINT } else { PANEL };
+                let (sign, fg, bg, word_bg) = match (l.mark, l.kind) {
+                    (Some(Mark::Added), _) => ("▎", GREEN, plain, plain),
+                    (Some(Mark::Changed), _) => ("▎", YELLOW, plain, plain),
+                    (Some(Mark::Removed), _) => ("▁", RED, plain, plain),
+                    (None, LineKind::Add) => ("+", GREEN, ADD_BG, ADD_WORD_BG),
+                    (None, LineKind::Del) => ("-", RED, DEL_BG, DEL_WORD_BG),
+                    _ => (" ", TX, plain, plain),
                 };
                 let gutter = match first + i {
                     i if picked.contains(&i) => Style::new().fg(TAG).bg(TAG_BG),

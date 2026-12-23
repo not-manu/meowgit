@@ -136,6 +136,9 @@ Match the delta setup used in lazygit (`~/.dotfiles/config/lazygit/config.yml`):
 - file labels: modified none, added `+`, removed `-`, renamed `>`
 - added / removed lines as subtle green / red backgrounds, with stronger
   backgrounds for the changed words
+- staged files collapse to their result, with the marks mini.diff uses in nvim: green `▎`
+  added, yellow `▎` changed, red `▁` on the line above a removal. No backgrounds. A fully
+  deleted file still shows its removed lines
 
 ## Scrollbar
 

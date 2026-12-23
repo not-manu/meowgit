@@ -204,7 +204,10 @@ impl App {
         };
         let shown = |l: &&DiffLine| file.whole.is_none() || l.kind != LineKind::Del;
         let [start, end] = [patch.chosen.start, patch.chosen.end].map(|i| file.lines.start + patch.lines[..i].iter().filter(shown).count());
-        let left = |i: &usize| self.diff[*i].kind.is_change() && self.files[self.diff[*i].file].source == source;
+        let left = |i: &usize| {
+            let (kind, file) = (self.diff[*i].kind, self.diff[*i].file);
+            (kind.is_change() || kind == LineKind::Hunk && self.files[file].whole.is_some()) && self.files[file].source == source
+        };
         let next = (end..self.diff.len()).find(left).or_else(|| (0..start).rev().find(left));
         let spot = match next.or_else(|| (start..end).find(left)) {
             Some(i) if next.is_none() => self.spot(i, new).map(|spot| Spot { source: if patch.staged { Source::Unstaged } else { Source::Staged }, ..spot }),
@@ -264,6 +267,7 @@ fn spot(lines: &[DiffLine], files: &[DiffFile], at: usize, new: bool) -> Option<
 
 fn find(lines: &[DiffLine], files: &[DiffFile], spot: &Spot, fits: fn(LineKind) -> bool) -> Option<usize> {
     let file = files.iter().find(|f| f.source == spot.source && f.path == spot.path)?;
+    let fits = if file.whole.is_some() { LineKind::is_code } else { fits };
     let (mut found, mut last, mut line) = (None, None, u32::MAX);
     for i in file.lines.clone().rev().filter(|&i| lines[i].kind.is_code()) {
         line = number(&lines[i], spot.new).unwrap_or(line);
@@ -427,30 +431,53 @@ mod tests {
     }
 
     #[test]
-    fn a_staged_file_shows_its_result_and_still_picks_whole_hunks() {
+    fn a_staged_file_collapses_to_marks_and_still_picks_whole_hunks() {
+        use diff::Mark::{Added, Changed, Removed};
         let old = numbered(0..60);
-        let new = old.replace("line 10\n", "TEN\n").replace("line 30\n", "").replace("line 50\n", "line 50\nmore\n");
         let build = |new: &str| {
             let mut lines = vec![DiffLine::plain(LineKind::Title, "staged changes")];
             diff::lines(old.as_bytes(), new.as_bytes(), 0, &mut lines);
-            let whole = diff::keep_result(&mut lines, 1);
+            let whole = diff::collapse(&mut lines, 1);
             (lines.split_off(1), whole)
         };
+        let marks = |new: &str| build(new).0.into_iter().filter_map(|l| Some((l.text, l.mark?))).collect::<Vec<_>>();
+        let marked = |all: &[(&str, diff::Mark)]| all.iter().map(|(text, mark)| (text.to_string(), *mark)).collect::<Vec<_>>();
+        let new = old.replace("line 10\n", "line TEN\n").replace("line 30\n", "").replace("line 50\n", "more\nline 500\n");
+        assert_eq!(marks(&new), marked(&[("line TEN", Changed), ("line 29", Removed), ("more", Added), ("line 500", Changed)]));
+        assert_eq!(marks(&old.replace("line 10\n", "line 10\nmore\n")), marked(&[("more", Added)]));
+        assert_eq!(marks(&numbered(2..58)), marked(&[("line 2", Removed), ("line 57", Removed)]));
+        assert_eq!(marks(&old.replace("line 10\nline 11\n", "line 110\n")), marked(&[("line 9", Removed), ("line 110", Changed)]));
+
         let (shown, whole) = build(&new);
         let whole = whole.unwrap();
         assert!(shown.iter().all(|l| l.kind != LineKind::Del));
-        assert_eq!(shown.len() + 2, whole.len());
         let (mut at, mut from) = (0, 0);
-        for changed in [vec!["line 10", "TEN"], vec!["line 30"], vec!["more"]] {
+        for changed in [vec!["line 10", "line TEN"], vec!["line 30"], vec!["line 50", "more", "line 500"]] {
             let here = next_hunk(&shown, at).unwrap();
             let picked = diff::whole_hunk(&shown, here.start, &whole).unwrap();
             assert_eq!(Some(picked.clone()), next_hunk(&whole, from));
             assert_eq!(whole[picked.clone()].iter().filter(|l| l.kind.is_change()).map(|l| l.text.as_str()).collect::<Vec<_>>(), changed);
             (at, from) = (here.end, picked.end);
         }
-        for one_way in [old.replace("line 10\n", ""), old.replace("line 10\n", "line 10\nmore\n")] {
-            let (shown, whole) = build(&one_way);
-            assert!(whole.is_none() && shown.iter().any(|l| l.kind.is_change()));
+        let (shown, whole) = build("");
+        assert!(whole.is_none() && shown.iter().skip(1).all(|l| l.kind == LineKind::Del && l.mark.is_none()));
+    }
+
+    #[test]
+    fn finds_the_right_hunk_when_its_removed_lines_are_hidden() {
+        let old = numbered(0..60);
+        let new = ["line 10\n", "line 30\n", "line 50\n"].iter().fold(old.clone(), |text, line| text.replace(line, ""));
+        let (full, full_files) = sections(&[(Source::Staged, "a", &old, &new)]);
+        let (mut lines, mut files) = (full.clone(), full_files.clone());
+        files[0].whole = diff::collapse(&mut lines, files[0].lines.start);
+        files[0].lines.end = lines.len();
+        for (n, text) in ["line 10", "line 30", "line 50"].into_iter().enumerate() {
+            let removed = full.iter().position(|l| l.text == text).unwrap();
+            let header = lines.iter().enumerate().filter(|(_, l)| l.kind == LineKind::Hunk).nth(n).unwrap().0;
+            for place in [spot(&full, &full_files, removed, false), spot(&lines, &files, header, false)] {
+                let found = find(&lines, &files, &place.unwrap(), LineKind::is_change).unwrap();
+                assert_eq!(hunk_at(&lines, found).unwrap().start, header, "{text}");
+            }
         }
     }
 

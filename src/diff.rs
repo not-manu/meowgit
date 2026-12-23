@@ -1,8 +1,11 @@
+use std::cmp::Reverse;
 use std::ops::{Range, RangeInclusive};
 
 use imara_diff::{Algorithm, Diff, Hunk, InternedInput, sources::byte_lines};
 
 const CONTEXT: u32 = 3;
+const MAX_PAIRED: usize = 60;
+const MAX_COMPARED: usize = 200;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LineKind {
@@ -39,6 +42,13 @@ pub enum Source {
     Commit,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mark {
+    Added,
+    Changed,
+    Removed,
+}
+
 #[derive(Clone)]
 pub struct DiffFile {
     pub path: String,
@@ -57,11 +67,12 @@ pub struct DiffLine {
     pub text: String,
     pub emph: Option<Range<usize>>,
     pub unended: bool,
+    pub mark: Option<Mark>,
 }
 
 impl DiffLine {
     pub fn plain(kind: LineKind, text: impl Into<String>) -> Self {
-        Self { kind, file: 0, old: None, new: None, text: text.into(), emph: None, unended: false }
+        Self { kind, file: 0, old: None, new: None, text: text.into(), emph: None, unended: false, mark: None }
     }
 
     pub fn source_line(&self) -> Option<(bool, usize)> {
@@ -91,14 +102,81 @@ pub fn previous_hunk(lines: &[DiffLine], before: usize) -> Option<Range<usize>> 
     hunk_at(lines, lines[..before].iter().rposition(|l| l.kind == LineKind::Hunk)?)
 }
 
-pub fn keep_result(lines: &mut Vec<DiffLine>, start: usize) -> Option<Vec<DiffLine>> {
-    let has = |kind| lines[start..].iter().any(|l| l.kind == kind);
-    if !has(LineKind::Add) || !has(LineKind::Del) {
+pub fn collapse(lines: &mut Vec<DiffLine>, start: usize) -> Option<Vec<DiffLine>> {
+    if !lines[start..].iter().any(|l| l.kind.is_code() && l.kind != LineKind::Del) {
         return None;
     }
     let whole = lines.split_off(start);
-    lines.extend(whole.iter().filter(|l| l.kind != LineKind::Del).cloned());
+    let mut top = false;
+    for block in whole.chunk_by(|a, b| a.kind.is_change() && b.kind.is_change()) {
+        if !block[0].kind.is_change() {
+            let mark = (block[0].kind.is_code() && std::mem::take(&mut top)).then_some(Mark::Removed);
+            lines.push(DiffLine { mark, ..block[0].clone() });
+            continue;
+        }
+        let (dels, adds) = block.split_at(block.partition_point(|l| l.kind == LineKind::Del));
+        let mut left = adds.iter();
+        for mark in pair_up(dels, adds) {
+            if mark != Mark::Removed {
+                lines.extend(left.next().map(|l| DiffLine { mark: Some(mark), ..l.clone() }));
+                continue;
+            }
+            match lines[start..].last_mut().filter(|l| l.kind.is_code()) {
+                Some(above) => above.mark = above.mark.or(Some(Mark::Removed)),
+                None => top = true,
+            }
+        }
+    }
     Some(whole)
+}
+
+fn pair_up(dels: &[DiffLine], adds: &[DiffLine]) -> Vec<Mark> {
+    const STEPS: [(Mark, usize, usize); 3] = [(Mark::Changed, 1, 1), (Mark::Removed, 1, 0), (Mark::Added, 0, 1)];
+    let (rows, cols) = (dels.len(), adds.len());
+    match (rows, cols) {
+        (0, _) => return vec![Mark::Added; cols],
+        (_, 0) => return vec![Mark::Removed; rows],
+        _ if rows + cols > MAX_PAIRED => return vec![Mark::Changed; cols],
+        _ => {}
+    }
+    let mut best = vec![[None; 3]; (rows + 1) * (cols + 1)];
+    for (row, col) in (0..=rows).flat_map(|row| (0..=cols).map(move |col| (row, col))).skip(1) {
+        for (step, (mark, down, right)) in STEPS.into_iter().enumerate() {
+            if row < down || col < right {
+                continue;
+            }
+            let from = (row - down) * (cols + 1) + col - right;
+            let same = if mark == Mark::Changed { alike(&dels[row - 1].text, &adds[col - 1].text) } else { 0 };
+            let score = |last: usize| match best[from][last] {
+                Some(((chars, Reverse(turns)), _)) => Some(((chars + same, Reverse(turns + usize::from(last != step))), last)),
+                None => (from == 0).then_some(((same, Reverse(0)), step)),
+            };
+            let found = (0..3).filter_map(score).max_by_key(|(score, _)| *score);
+            best[row * (cols + 1) + col][step] = found;
+        }
+    }
+    let (mut row, mut col, mut marks) = (rows, cols, Vec::new());
+    let mut step = (0..3).rev().max_by_key(|&s| best[rows * (cols + 1) + cols][s].map(|(score, _)| score)).unwrap_or(0);
+    while let Some((_, last)) = best[row * (cols + 1) + col][step] {
+        let (mark, down, right) = STEPS[step];
+        marks.push(mark);
+        (row, col, step) = (row - down, col - right, last);
+    }
+    marks.reverse();
+    marks
+}
+
+fn alike(a: &str, b: &str) -> usize {
+    let mut row = vec![0; b.len().min(MAX_COMPARED) + 1];
+    for x in a.bytes().take(MAX_COMPARED) {
+        let mut corner = 0;
+        for (i, y) in b.bytes().take(MAX_COMPARED).enumerate() {
+            let above = row[i + 1];
+            row[i + 1] = if x == y { corner + 1 } else { above.max(row[i]) };
+            corner = above;
+        }
+    }
+    row[row.len() - 1]
 }
 
 pub fn whole_hunk(shown: &[DiffLine], at: usize, whole: &[DiffLine]) -> Option<Range<usize>> {
@@ -221,6 +299,7 @@ pub fn lines(old: &[u8], new: &[u8], file: usize, out: &mut Vec<DiffLine>) {
         text: render(input.interner[*token]),
         emph: None,
         unended: !input.interner[*token].ends_with(b"\n"),
+        mark: None,
     };
     let before_len = input.before.len() as u32;
     let mut i = 0;
