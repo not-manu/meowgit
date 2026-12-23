@@ -117,6 +117,7 @@ pub struct App {
     reuse: std::collections::HashMap<(Source, String), (DiffFile, Vec<DiffLine>)>,
     shown: Option<String>,
     landing: Option<Landing>,
+    picking: Option<String>,
     pub cursor: Cursor,
     rendered: std::collections::HashMap<gix::ObjectId, Rendered>,
     pub scroll: usize,
@@ -175,6 +176,7 @@ impl App {
             reuse: Default::default(),
             shown: None,
             landing: None,
+            picking: None,
             cursor: Cursor::default(),
             rendered: std::collections::HashMap::new(),
             scroll: 0,
@@ -319,7 +321,7 @@ impl App {
             return;
         }
         self.focus = Focus::List;
-        self.cursor.from = None;
+        self.stop_lines();
         self.close_log();
         if self.view != view {
             self.view = view;
@@ -396,6 +398,7 @@ impl App {
 
     fn reload_diff(&mut self, sketch: bool) {
         let row = self.status.selected().filter(|_| self.view == View::Status).map(|r| r.path.clone());
+        self.picking = self.picking_in();
         let mut before = Shown {
             row: std::mem::replace(&mut self.shown, row),
             diff: std::mem::take(&mut self.diff),
@@ -568,7 +571,7 @@ impl App {
                 continue;
             }
             let path = &change.path;
-            let mut file = DiffFile { path: path.clone(), source, colors: [None, None], lines: body..body + 1 };
+            let mut file = DiffFile { path: path.clone(), source, colors: [None, None], lines: body..body + 1, whole: None };
             let (old, new) = match source {
                 Source::Staged => self.repo.sides(change, true),
                 Source::Unstaged => self.repo.sides(change, false),
@@ -588,6 +591,9 @@ impl App {
             let lang = Lang::detect(path);
             file.colors = [&old, &new].map(|src| self.highlight.request(lang, src));
             diff::lines(&old, &new, self.files.len(), &mut self.diff);
+            if source == Source::Staged && self.picking.as_ref() != Some(path) && !self.finds_removed(body) {
+                file.whole = diff::keep_result(&mut self.diff, body);
+            }
             file.lines.end = self.diff.len();
             self.files.push(file);
             stats.push(self.count_changes(change, header, body));
@@ -595,8 +601,14 @@ impl App {
         stats
     }
 
+    fn finds_removed(&self, body: usize) -> bool {
+        let Some(search) = &self.search else { return false };
+        self.diff[body..].iter().any(|l| l.kind == LineKind::Del && !crate::search::find(&l.text, &search.input.text).is_empty())
+    }
+
     fn count_changes(&mut self, change: &Change, header: Option<usize>, body: usize) -> (String, u32, u32) {
-        let count = |kind| self.diff[body..].iter().filter(|l| l.kind == kind).count() as u32;
+        let lines = self.files.last().and_then(|f| f.whole.as_deref()).unwrap_or(&self.diff[body..]);
+        let count = |kind| lines.iter().filter(|l| l.kind == kind).count() as u32;
         let (adds, dels) = (count(LineKind::Add), count(LineKind::Del));
         if let Some(i) = header {
             self.diff[i].old = Some(adds);
@@ -790,12 +802,17 @@ impl App {
         self.load_diff();
     }
 
+    fn stop_search(&mut self) {
+        self.search = None;
+        self.load_diff();
+    }
+
     fn search_key(&mut self, key: KeyEvent) {
         let Some(search) = self.search.as_mut() else { return };
         match search.input.key(key) {
             Event::Stay => return,
-            Event::Cancel => self.search = None,
-            Event::Submit if search.input.text.is_empty() => self.search = None,
+            Event::Cancel => self.stop_search(),
+            Event::Submit if search.input.text.is_empty() => self.stop_search(),
             Event::Submit => search.typing = false,
             Event::Changed => search.start(&self.all_changes),
         }
@@ -804,6 +821,7 @@ impl App {
 
     fn next_match(&mut self, forward: bool) {
         let Some(term) = self.search.as_ref().map(|s| s.input.text.clone()) else { return };
+        self.stop_lines();
         self.flush();
         let hit = |l: &DiffLine| matches!(l.kind, LineKind::Add | LineKind::Del | LineKind::Context) && !crate::search::find(&l.text, &term).is_empty();
         let at = if self.view == View::Status { self.cursor.at } else { self.scroll + 3 };
@@ -982,7 +1000,10 @@ impl App {
             KeyCode::Char('H') => self.open_history(),
             KeyCode::Tab => self.cycle(true),
             KeyCode::BackTab => self.cycle(false),
-            KeyCode::Char('h') | KeyCode::Left | KeyCode::Esc if self.focus == Focus::Diff => self.focus = Focus::List,
+            KeyCode::Char('h') | KeyCode::Left | KeyCode::Esc if self.focus == Focus::Diff => {
+                self.stop_lines();
+                self.focus = Focus::List;
+            }
             KeyCode::Char('/') if self.view == View::Status => {
                 self.search = Some(Search::new());
                 self.apply_status();
@@ -990,7 +1011,7 @@ impl App {
             KeyCode::Char('n') if self.search.is_some() => self.next_match(true),
             KeyCode::Char('N') if self.search.is_some() => self.next_match(false),
             KeyCode::Esc if self.view == View::Status && self.search.is_some() => {
-                self.search = None;
+                self.stop_search();
                 self.apply_status();
             }
             KeyCode::Esc => self.close(),

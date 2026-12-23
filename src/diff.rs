@@ -45,6 +45,7 @@ pub struct DiffFile {
     pub source: Source,
     pub colors: [Option<u64>; 2],
     pub lines: Range<usize>,
+    pub whole: Option<Vec<DiffLine>>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -88,6 +89,23 @@ pub fn next_hunk(lines: &[DiffLine], from: usize) -> Option<Range<usize>> {
 
 pub fn previous_hunk(lines: &[DiffLine], before: usize) -> Option<Range<usize>> {
     hunk_at(lines, lines[..before].iter().rposition(|l| l.kind == LineKind::Hunk)?)
+}
+
+pub fn keep_result(lines: &mut Vec<DiffLine>, start: usize) -> Option<Vec<DiffLine>> {
+    let has = |kind| lines[start..].iter().any(|l| l.kind == kind);
+    if !has(LineKind::Add) || !has(LineKind::Del) {
+        return None;
+    }
+    let whole = lines.split_off(start);
+    lines.extend(whole.iter().filter(|l| l.kind != LineKind::Del).cloned());
+    Some(whole)
+}
+
+pub fn whole_hunk(shown: &[DiffLine], at: usize, whole: &[DiffLine]) -> Option<Range<usize>> {
+    let header = |l: &&DiffLine| l.kind == LineKind::Hunk;
+    let nth = shown[..=at].iter().filter(header).count().checked_sub(1)?;
+    let start = whole.iter().enumerate().filter(|(_, l)| header(l)).nth(nth)?.0;
+    hunk_at(whole, start)
 }
 
 #[derive(PartialEq, Debug)]

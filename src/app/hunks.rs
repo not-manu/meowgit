@@ -90,7 +90,7 @@ impl App {
             (KeyCode::Char(' '), _) => self.stage_picked(),
             (KeyCode::Char('d'), _) => self.start_discard_picked(),
             (KeyCode::Char('v'), None) => self.start_lines(),
-            (KeyCode::Char('v') | KeyCode::Esc, Some(_)) => self.cursor.from = None,
+            (KeyCode::Char('v') | KeyCode::Esc, Some(_)) => self.stop_lines(),
             (KeyCode::Char('o'), Some(from)) => {
                 self.cursor = Cursor { at: from, from: Some(self.cursor.at) };
                 self.reveal();
@@ -126,7 +126,27 @@ impl App {
         self.scroll = self.scroll.max(show.end.saturating_sub(page)).min(show.start);
     }
 
+    pub(super) fn stop_lines(&mut self) {
+        if self.cursor.from.take().is_some() {
+            self.load_diff();
+        }
+    }
+
+    pub(super) fn picking_in(&self) -> Option<String> {
+        let (file, _) = self.picked().filter(|_| self.selecting() && self.landing.is_none())?;
+        Some(file.path.clone())
+    }
+
+    fn show_removed(&mut self) {
+        let Some((_, hunk)) = self.picked().filter(|(file, _)| file.whole.is_some()) else { return };
+        let at = self.cursor.at.max(self.scroll).clamp(hunk.start + 1, hunk.end - 1);
+        self.cursor = Cursor { at, from: Some(at) };
+        self.load_diff();
+        self.flush();
+    }
+
     fn start_lines(&mut self) {
+        self.show_removed();
         let Some(hunk) = hunk_at(&self.diff, self.cursor.at) else { return };
         let change = |i: &usize| self.diff[*i].kind.is_change();
         let seen = self.cursor.at.max(self.scroll).max(hunk.start);
@@ -140,7 +160,10 @@ impl App {
         let Some(hunk) = hunk_at(&self.diff, line) else { return };
         self.cursor = match self.cursor.from.filter(|from| hunk.contains(from) && line > hunk.start) {
             Some(from) => Cursor { at: line, from: Some(from) },
-            None => Cursor::on(line),
+            None => {
+                self.stop_lines();
+                Cursor::on(line)
+            }
         };
     }
 
@@ -152,11 +175,17 @@ impl App {
                 self.reveal();
                 return None;
             }
-            Some((_, lines)) if !self.diff[lines.clone()].iter().any(|l| l.kind.is_change()) => "only unchanged lines selected",
             Some((file, lines)) => {
-                let (start, staged) = (file.lines.start, file.source == Source::Staged);
-                let change = self.all_changes.iter().find(|c| c.path == file.path)?.clone();
-                return Some(Patch { change, staged, lines: self.diff[file.lines.clone()].to_vec(), chosen: lines.start - start..lines.end - start });
+                let (start, staged, shown) = (file.lines.start, file.source == Source::Staged, &self.diff[file.lines.clone()]);
+                let (all, chosen) = match &file.whole {
+                    Some(whole) => (whole.as_slice(), diff::whole_hunk(shown, lines.start - start, whole)?),
+                    None => (shown, lines.start - start..lines.end - start),
+                };
+                if all[chosen.clone()].iter().any(|l| l.kind.is_change()) {
+                    let change = self.all_changes.iter().find(|c| c.path == file.path)?.clone();
+                    return Some(Patch { change, staged, lines: all.to_vec(), chosen });
+                }
+                "only unchanged lines selected"
             }
         };
         self.error = Some(problem.into());
@@ -173,7 +202,8 @@ impl App {
             self.landing = Some(landing(None, 0));
             return;
         };
-        let (start, end) = (file.lines.start + patch.chosen.start, file.lines.start + patch.chosen.end);
+        let shown = |l: &&DiffLine| file.whole.is_none() || l.kind != LineKind::Del;
+        let [start, end] = [patch.chosen.start, patch.chosen.end].map(|i| file.lines.start + patch.lines[..i].iter().filter(shown).count());
         let left = |i: &usize| self.diff[*i].kind.is_change() && self.files[self.diff[*i].file].source == source;
         let next = (end..self.diff.len()).find(left).or_else(|| (0..start).rev().find(left));
         let spot = match next.or_else(|| (start..end).find(left)) {
@@ -321,7 +351,7 @@ mod tests {
             lines.push(DiffLine::plain(LineKind::File, *path));
             let start = lines.len();
             diff::lines(old.as_bytes(), new.as_bytes(), out.len(), &mut lines);
-            out.push(DiffFile { path: path.to_string(), source: *source, colors: [None, None], lines: start..lines.len() });
+            out.push(DiffFile { path: path.to_string(), source: *source, colors: [None, None], lines: start..lines.len(), whole: None });
         }
         (lines, out)
     }
@@ -394,6 +424,34 @@ mod tests {
         }
         let gone = Spot { path: "b".into(), ..place(&lines, &files, "THIRTY") };
         assert!(find(&later, &later_files, &gone, LineKind::is_change).is_none());
+    }
+
+    #[test]
+    fn a_staged_file_shows_its_result_and_still_picks_whole_hunks() {
+        let old = numbered(0..60);
+        let new = old.replace("line 10\n", "TEN\n").replace("line 30\n", "").replace("line 50\n", "line 50\nmore\n");
+        let build = |new: &str| {
+            let mut lines = vec![DiffLine::plain(LineKind::Title, "staged changes")];
+            diff::lines(old.as_bytes(), new.as_bytes(), 0, &mut lines);
+            let whole = diff::keep_result(&mut lines, 1);
+            (lines.split_off(1), whole)
+        };
+        let (shown, whole) = build(&new);
+        let whole = whole.unwrap();
+        assert!(shown.iter().all(|l| l.kind != LineKind::Del));
+        assert_eq!(shown.len() + 2, whole.len());
+        let (mut at, mut from) = (0, 0);
+        for changed in [vec!["line 10", "TEN"], vec!["line 30"], vec!["more"]] {
+            let here = next_hunk(&shown, at).unwrap();
+            let picked = diff::whole_hunk(&shown, here.start, &whole).unwrap();
+            assert_eq!(Some(picked.clone()), next_hunk(&whole, from));
+            assert_eq!(whole[picked.clone()].iter().filter(|l| l.kind.is_change()).map(|l| l.text.as_str()).collect::<Vec<_>>(), changed);
+            (at, from) = (here.end, picked.end);
+        }
+        for one_way in [old.replace("line 10\n", ""), old.replace("line 10\n", "line 10\nmore\n")] {
+            let (shown, whole) = build(&one_way);
+            assert!(whole.is_none() && shown.iter().any(|l| l.kind.is_change()));
+        }
     }
 
     #[test]
