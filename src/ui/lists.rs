@@ -129,7 +129,7 @@ pub(super) fn draw_branches(f: &mut Frame, app: &App, cursor: Color, area: Rect,
             let name: String = b.name.chars().take(room).collect();
             let pad = room.saturating_sub(name.chars().count());
             let line = Line::from(vec![
-                Span::styled(if b.current { "  * " } else { "    " }, Style::new().fg(BLUE)),
+                Span::styled(if b.current { "  ● " } else { "    " }, Style::new().fg(BLUE)),
                 Span::styled(name, Style::new().fg(if b.current { BLUE } else { TX })),
                 Span::styled(track, Style::new().fg(TX2)),
                 Span::raw(" ".repeat(pad + 1)),

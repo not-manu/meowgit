@@ -6,7 +6,8 @@ it in `~/.dotfiles/config`.
 
 ## Rules
 
-- **No icons, no nerd-font glyphs.** Plain ASCII for meaning: `+ - > * ~ = ^ v @ ->`.
+- **No icons, no nerd-font glyphs.** Plain ASCII for meaning: `+ - > ~ = ^ v @ ->`.
+  The current branch has a blue `●` before its name.
   Two exceptions: the scrollbar (below), and the `icons` setting, which puts Nerd Font
   icons on file rows, folder rows and file headings (`src/icons.rs`). Nothing else may
   use them, and with the setting off everything has to work without them.
