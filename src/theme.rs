@@ -121,7 +121,7 @@ const BY_EXT: &[(&str, &str)] = &[
     ("tex", "latex"), ("sty", "latex"), ("cls", "latex"),
     ("glsl", "glsl"), ("vert", "glsl"), ("frag", "glsl"),
     ("json", "data"), ("jsonc", "data"), ("toml", "data"), ("yaml", "data"), ("yml", "data"),
-    ("md", "markdown"), ("mdx", "markdown"), ("txt", "text"),
+    ("md", "markdown"), ("mdx", "markdown"), ("mdenc", "markdown"), ("txt", "text"),
     ("lock", "dim"),
     ("sql", "sql"),
     ("png", "image"), ("jpg", "image"), ("jpeg", "image"), ("gif", "image"), ("webp", "image"), ("avif", "image"),

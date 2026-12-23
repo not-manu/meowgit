@@ -109,7 +109,7 @@ fn by_extension(extension: &str) -> Option<char> {
         "toml" => '\u{e6b2}',
         "xml" | "plist" | "xsd" => '\u{e619}',
         "yaml" | "yml" | "ini" | "conf" | "cfg" | "properties" | "env" => '\u{e615}',
-        "md" | "mdx" | "markdown" => '\u{e609}',
+        "md" | "mdx" | "mdenc" | "markdown" => '\u{e609}',
         "org" => '\u{e633}',
         "txt" | "text" | "rst" | "log" => '\u{f15c}',
         "lock" => '\u{e672}',
