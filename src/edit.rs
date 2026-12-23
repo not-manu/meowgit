@@ -135,6 +135,7 @@ impl Edit {
             self.pending.clear();
             return None;
         }
+        let code = if code == KeyCode::Char('q') && self.pending.is_empty() { KeyCode::Esc } else { code };
         let ch = match code {
             KeyCode::Char(ch) => ch,
             KeyCode::Esc if !self.pending.is_empty() || self.mode == Mode::Visual => {
@@ -655,5 +656,7 @@ mod tests {
         e.key(KeyEvent::from(KeyCode::Char('u')));
         assert_eq!(e.text, "ab");
         assert_eq!(e.key(KeyEvent::from(KeyCode::Esc)), Event::Cancel);
+        assert_eq!(run("aqb", "0fqx").text, "ab");
+        assert_eq!(e.key(KeyEvent::from(KeyCode::Char('q'))), Event::Cancel);
     }
 }

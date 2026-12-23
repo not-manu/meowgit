@@ -35,7 +35,6 @@ pub(super) fn draw_diff(f: &mut Frame, app: &App, area: Rect) {
     if app.grep_empty() {
         return draw_cat(f, sad_cat(millis()), &[" no matches"], area);
     }
-    let num =|n: Option<u32>| n.map_or("    ".to_string(), |n| format!("{n:>4}"));
     let stats = StatWidths::of(&app.diff);
     let icons = app.config.on(&ICONS);
     let cols = BranchCols::of(app, area.width as usize);
@@ -43,8 +42,7 @@ pub(super) fn draw_diff(f: &mut Frame, app: &App, area: Rect) {
     let (hunk, picked) = app.marked().unwrap_or_default();
     let picked = picked.unwrap_or_default();
     for y in hunk.clone().filter(|i| *i >= first).map(|i| (i - first) as u16).take_while(|y| *y < area.height) {
-        let bg = if first + y as usize == hunk.start { UI } else { UI_FAINT };
-        f.render_widget(Paragraph::new("").style(Style::new().bg(bg)), Rect { y: area.y + y, height: 1, ..area });
+        f.render_widget(Paragraph::new("").style(Style::new().bg(UI_FAINT)), Rect { y: area.y + y, height: 1, ..area });
     }
     let lines: Vec<Line> = app.diff[first..]
         .iter()
@@ -105,13 +103,12 @@ pub(super) fn draw_diff(f: &mut Frame, app: &App, area: Rect) {
                 }
                 Line::from(spans)
             }
-            LineKind::Hunk if hunk.contains(&(first + i)) => Line::styled(l.text.as_str(), Style::new().fg(TX).bg(UI)),
-            LineKind::Info | LineKind::Hunk => Line::styled(l.text.as_str(), Style::new().fg(TX2)),
-            LineKind::Context | LineKind::Add | LineKind::Del => {
+            LineKind::Hunk => Line::default(),
+            LineKind::Info => Line::styled(l.text.as_str(), Style::new().fg(TX2)),
+            LineKind::Context | LineKind::Rest | LineKind::Add | LineKind::Del => {
                 let plain = if hunk.contains(&(first + i)) { UI_FAINT } else { PANEL };
                 let (sign, fg, bg, word_bg) = match (l.mark, l.kind) {
-                    (Some(Mark::Added), _) => ("▎", GREEN, plain, plain),
-                    (Some(Mark::Changed), _) => ("▎", YELLOW, plain, plain),
+                    (Some(Mark::Added | Mark::Replaced), _) => ("▎", GREEN, plain, plain),
                     (Some(Mark::Removed), _) => ("▁", RED, plain, plain),
                     (None, LineKind::Add) => ("+", GREEN, ADD_BG, ADD_WORD_BG),
                     (None, LineKind::Del) => ("-", RED, DEL_BG, DEL_WORD_BG),
@@ -122,16 +119,20 @@ pub(super) fn draw_diff(f: &mut Frame, app: &App, area: Rect) {
                     i if hunk.contains(&i) => Style::new().fg(TX).bg(UI),
                     _ => Style::new().fg(TX2),
                 };
+                let cut = if l.mark == Some(Mark::Replaced) { "▔" } else { "" };
+                let number = l.new.map_or(String::new(), |n| n.to_string());
                 let mut spans = vec![
-                    Span::styled(format!("{} {} ", num(l.old), num(l.new)), gutter),
-                    Span::styled(sign, Style::new().fg(fg)),
+                    Span::styled(sign, gutter.fg(fg)),
+                    Span::styled(cut, gutter.fg(RED)),
+                    Span::styled(format!("{number:>w$} ", w = 4 - cut.chars().count()), gutter),
+                    Span::raw(" "),
                 ];
                 let found = match (&app.search, app.view) {
                     (Some(s), View::Status) => crate::search::find(&l.text, &s.input.text),
                     _ => Vec::new(),
                 };
                 spans.extend(code_spans(&l.text, app.line_highlights(l).unwrap_or_default(), l.emph.as_ref(), word_bg, &found));
-                if l.unended && l.kind.is_change() {
+                if l.unended && l.old.is_some() != l.new.is_some() {
                     spans.push(Span::styled("  no newline at the end", Style::new().fg(TX2)));
                 }
                 Line::from(spans).style(Style::new().bg(bg))

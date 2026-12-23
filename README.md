@@ -28,6 +28,7 @@ Press `,` in the app to change them. They're saved in `~/.config/meowgit/config.
 | --- | --- | --- |
 | `theme` | `"flexoki-dark"` | colors, with a live preview while you pick |
 | `icons` | `true` | file icons |
+| `extension_colors` | `false` | colored file extensions |
 | `avatars` | `true` | profile pictures instead of letters |
 | `hints` | `true` | keys in the bottom bar |
 

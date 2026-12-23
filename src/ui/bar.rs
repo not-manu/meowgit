@@ -120,19 +120,19 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
         _ if !app.config.on(&HINTS) => Vec::new(),
         _ if app.view == View::Github => github_keys(app),
         Some(s) if s.typing => vec![("enter", "keep"), ("esc", "cancel")],
-        _ if app.selecting() => vec![("space", if app.on_staged() { "unstage lines" } else { "stage lines" }), ("d", "discard lines"), ("esc", "back"), ("j/k", "extend"), ("o", "other end")],
+        _ if app.selecting() => vec![("space", if app.on_staged() { "unstage lines" } else { "stage lines" }), ("x", "discard lines"), ("esc", "back"), ("j/k", "extend"), ("o", "other end")],
         Some(_) if app.on_hunks() => [&[("n/N", "next match")], hunk_keys(app)].concat(),
         Some(_) => vec![("n/N", "next match"), ("/", "new search"), ("esc", "clear")],
         None if app.on_hunks() => hunk_keys(app).to_vec(),
-        None if app.focus == Focus::Diff => diff_keys(app.view).to_vec(),
+        None if app.focus == Focus::Diff => DIFF_KEYS.to_vec(),
         None => keys(app).to_vec(),
     }
 }
 
 fn hunk_keys(app: &App) -> &'static [(&'static str, &'static str)] {
     match app.on_staged() {
-        true => &[("space", "unstage hunk"), ("v", "lines"), ("d", "discard"), ("j/k", "hunk"), ("ctrl-d/u", "page"), ("1", "back to list"), ("?", "commands"), ("q", "quit")],
-        false => &[("space", "stage hunk"), ("v", "lines"), ("d", "discard"), ("j/k", "hunk"), ("ctrl-d/u", "page"), ("1", "back to list"), ("?", "commands"), ("q", "quit")],
+        true => &[("space", "unstage hunk"), ("d/u", "next/previous"), ("v", "lines"), ("x", "discard"), ("j/k", "scroll"), ("ctrl-d/u", "page"), ("?", "commands"), ("q", "back")],
+        false => &[("space", "stage hunk"), ("d/u", "next/previous"), ("v", "lines"), ("x", "discard"), ("j/k", "scroll"), ("ctrl-d/u", "page"), ("?", "commands"), ("q", "back")],
     }
 }
 
@@ -142,37 +142,32 @@ fn github_keys(app: &App) -> Vec<(&'static str, &'static str)> {
         _ if app.github.blocked().is_some() => return vec![("enter", "connect"), ("r", "refresh"), ("tab", "panel"), ("?", "commands"), ("q", "quit")],
         _ if app.github.len() == 0 => return vec![("r", "refresh"), ("tab", "panel"), ("?", "commands"), ("q", "quit")],
         Some(log) if log.log().is_none() => match log.text {
-            Text::Failed(_) => vec![("r", "try again"), ("esc", "back to jobs"), ("o", "open on github")],
-            _ => vec![("esc", "back to jobs"), ("o", "open on github")],
+            Text::Failed(_) => vec![("r", "try again"), ("q", "back to jobs"), ("o", "open on github")],
+            _ => vec![("q", "back to jobs"), ("o", "open on github")],
         },
         Some(log) => match &log.find {
             Some(find) if find.typing => return vec![("enter", "search"), ("esc", "cancel")],
             Some(_) => vec![("n/N", "next match"), ("/", "new search"), ("esc", "clear")],
-            None => vec![("e/E", "next error"), ("/", "search"), ("esc", "back to jobs"), ("o", "open on github")],
+            None => vec![("e/E", "next error"), ("/", "search"), ("q", "back to jobs"), ("o", "open on github")],
         },
-        None if reading => vec![("j/k", "move"), ("enter", "log"), ("o", "open on github"), ("esc", "back to runs")],
+        None if reading => vec![("j/k", "move"), ("enter", "log"), ("o", "open on github"), ("q", "back to runs")],
         None => vec![("enter", "jobs"), ("o", "open on github"), ("r", "refresh")],
     };
     if !reading {
         keys.push(("tab", "panel"));
     }
-    keys.extend([("?", "commands"), ("q", "quit")]);
+    keys.push(("?", "commands"));
+    if !app.inside() {
+        keys.push(("q", "quit"));
+    }
     keys
 }
 
-fn diff_keys(view: View) -> [(&'static str, &'static str); 5] {
-    let back = match view {
-        View::Status => "1",
-        View::Branches => "2",
-        View::Log => "3",
-        View::Github => "4",
-    };
-    [("j/k", "scroll"), ("ctrl-d/u", "page"), (back, "back to list"), ("?", "commands"), ("q", "quit")]
-}
+const DIFF_KEYS: [(&str, &str); 4] = [("j/k", "scroll"), ("ctrl-d/u", "page"), ("?", "commands"), ("q", "back")];
 
 fn keys(app: &App) -> &'static [(&'static str, &'static str)] {
     match (app.view, app.log.open.is_some()) {
-        (View::Log, false) if !app.histories.is_empty() => &[("enter", "files"), ("o", "checks on github"), ("esc", "back"), ("tab", "panel"), ("0", "diff"), ("?", "commands"), ("q", "quit")],
+        (View::Log, false) if !app.histories.is_empty() => &[("enter", "files"), ("o", "checks on github"), ("tab", "panel"), ("0", "diff"), ("?", "commands"), ("q", "back")],
         (View::Status, _) => &[
             ("space", "stage"),
             ("a", "all"),
@@ -189,8 +184,8 @@ fn keys(app: &App) -> &'static [(&'static str, &'static str)] {
         ],
         (View::Branches, _) => &[("space", "checkout"), ("p", "pull"), ("P", "push"), ("tab", "panel"), ("0", "diff"), ("?", "commands"), ("q", "quit")],
         (View::Log, false) => &[("enter", "files"), ("r", "reword"), ("d", "drop"),("o", "checks on github"), ("p", "pull"), ("P", "push"), ("tab", "panel"), ("0", "diff"), ("?", "commands"), ("q", "quit")],
-        (View::Log, true) if !app.histories.is_empty() => &[("esc", "back"), ("H", "history"), ("tab", "panel"), ("0", "diff"), ("?", "commands"), ("q", "quit")],
-        (View::Log, true) => &[("esc", "commits"), ("H", "history"), ("tab", "panel"), ("0", "diff"), ("?", "commands"), ("q", "quit")],
+        (View::Log, true) if !app.histories.is_empty() => &[("H", "history"), ("tab", "panel"), ("0", "diff"), ("?", "commands"), ("q", "back")],
+        (View::Log, true) => &[("H", "history"), ("tab", "panel"), ("0", "diff"), ("?", "commands"), ("q", "commits")],
         (View::Github, _) => &[],
     }
 }

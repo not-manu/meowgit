@@ -27,7 +27,7 @@ use crate::search::Search;
 use crate::themes::Theme;
 use crate::tree::{Nav, TreeView};
 use self::history::History;
-use self::hunks::{Cursor, Landing, Shown};
+use self::hunks::{Cursor, Kept, Shown, Spot};
 use self::stage::Queue;
 
 const MAX_DIFF_LINES: usize = 5000;
@@ -114,10 +114,10 @@ pub struct App {
     pub highlight: highlight::Cache,
     pub avatars: Avatars,
     pub files: Vec<DiffFile>,
-    reuse: std::collections::HashMap<(Source, String), (DiffFile, Vec<DiffLine>)>,
+    reuse: std::collections::HashMap<String, Kept>,
     shown: Option<String>,
-    landing: Option<Landing>,
-    picking: Option<String>,
+    landing: Option<Spot>,
+    picking: Option<(String, usize)>,
     pub cursor: Cursor,
     rendered: std::collections::HashMap<gix::ObjectId, Rendered>,
     pub scroll: usize,
@@ -406,7 +406,7 @@ impl App {
             scroll: std::mem::take(&mut self.scroll),
             cursor: std::mem::take(&mut self.cursor),
         };
-        let landing = self.landing.take();
+        let (landing, top, spot) = (self.landing.take(), before.top(), before.spot());
         match &landing {
             Some(landing) => self.reuse = before.split(&landing.path),
             None => self.highlight.next_generation(),
@@ -417,11 +417,15 @@ impl App {
             return;
         }
         self.first_hunk();
-        match landing {
-            _ if before.row != self.shown => {}
-            Some(landing) => self.land(landing),
-            None => self.keep_place(before),
+        self.show_first_hunk();
+        if before.row != self.shown {
+            return;
         }
+        if landing.is_none() && self.diff == before.diff {
+            (self.scroll, self.cursor) = (before.scroll, before.cursor);
+            return;
+        }
+        self.stay(before.scroll, top, landing.or(spot));
     }
 
     fn build_diff(&mut self, sketch: bool) {
@@ -430,18 +434,15 @@ impl App {
             (View::Status, _) => {
                 let files = self.status.files();
                 let headers = self.status.selected().is_some_and(|r| r.is_dir());
-                for (source, title) in [(Source::Staged, "staged changes"), (Source::Unstaged, "unstaged changes")] {
-                    let section: Vec<Change> = files
-                        .iter()
-                        .map(|&i| &self.status.changes[i])
-                        .filter(|c| match source {
-                            Source::Staged => c.staged.is_some(),
-                            _ => c.unstaged.is_some(),
-                        })
-                        .cloned()
-                        .collect();
-                    self.push_section(Some(title), section, source, headers);
-                }
+                let section: Vec<Change> = files.iter().map(|&i| self.status.changes[i].clone()).collect();
+                let title = match (section.iter().any(|c| c.staged.is_some()), section.iter().any(|c| c.unstaged.is_some())) {
+                    (true, true) => "partly staged",
+                    (true, false) => "staged changes",
+                    (false, true) => "unstaged changes",
+                    (false, false) => return,
+                };
+                self.diff.push(DiffLine::plain(LineKind::Title, title));
+                self.push_files(&section, headers);
             }
             (View::Branches, _) => {
                 let Some(branch) = self.branches.get(self.branch_sel) else { return };
@@ -456,7 +457,7 @@ impl App {
             (View::Log, Some(tree)) => {
                 let section: Vec<Change> = tree.files().iter().map(|&i| tree.changes[i].clone()).collect();
                 let headers = tree.selected().is_some_and(|r| r.is_dir());
-                self.push_section(None, section, Source::Commit, headers);
+                self.push_files(&section, headers);
             }
             (View::Log, None) => {
                 if let Some((diff, files)) = self.rendered_commit() {
@@ -485,7 +486,7 @@ impl App {
                 let start = self.diff.len();
                 let changes = self.commit_changes();
                 let changes = self.only_history(changes);
-                let stats = self.push_section(None, changes, Source::Commit, true);
+                let stats = self.push_files(&changes, true);
                 let (adds, dels) = stats.iter().fold((0, 0), |(a, d), s| (a + s.1, d + s.2));
                 let width = stats.iter().map(|s| s.0.chars().count()).max().unwrap_or(0);
                 let stat = |label: String, a: u32, d: u32, file: usize| DiffLine {
@@ -540,17 +541,8 @@ impl App {
         }
     }
 
-    fn push_section(&mut self, title: Option<&str>, changes: Vec<Change>, source: Source, headers: bool) -> Vec<(String, u32, u32)> {
+    fn push_files(&mut self, changes: &[Change], headers: bool) -> Vec<(String, u32, u32)> {
         let mut stats = Vec::new();
-        if changes.is_empty() {
-            return stats;
-        }
-        if let Some(title) = title {
-            if !self.diff.is_empty() {
-                self.diff.push(DiffLine::plain(LineKind::Info, ""));
-            }
-            self.diff.push(DiffLine::plain(LineKind::Title, title));
-        }
         for (n, change) in changes.iter().enumerate() {
             if self.diff.len() > MAX_DIFF_LINES {
                 let more = changes.len() - n;
@@ -561,65 +553,82 @@ impl App {
                 self.diff.push(DiffLine::plain(LineKind::Info, ""));
                 self.diff.push(DiffLine::plain(LineKind::File, change.label()));
             }
-            let header = self.diff.len().checked_sub(1).filter(|_| headers);
             let body = self.diff.len();
-            if let Some((file, lines)) = self.reuse.remove(&(source, change.path.clone())) {
-                let n = self.files.len();
-                self.diff.extend(lines.into_iter().map(|l| DiffLine { file: n, ..l }));
-                self.files.push(DiffFile { lines: body..self.diff.len(), ..file });
-                stats.push(self.count_changes(change, header, body));
-                continue;
-            }
-            let path = &change.path;
-            let mut file = DiffFile { path: path.clone(), source, colors: [None, None], lines: body..body + 1, whole: None };
-            let (old, new) = match source {
-                Source::Staged => self.repo.sides(change, true),
-                Source::Unstaged => self.repo.sides(change, false),
-                Source::Commit => (self.repo.blob(change.blobs[0]), self.repo.blob(change.blobs[1])),
+            let (adds, dels) = match self.reuse.remove(&change.path) {
+                Some(kept) => self.push_kept(kept),
+                None => self.push_file(change, headers),
             };
-            let sizes = (old.size(), new.size());
-            let large = matches!(old, Content::Large(_)) || matches!(new, Content::Large(_));
-            let data = |c: Content| if let Content::Data(d) = c { d } else { Vec::new() };
-            let (old, new) = (data(old), data(new));
-            let skip = if large { Some("large file") } else if diff::is_binary(&old) || diff::is_binary(&new) { Some("binary") } else { None };
-            if let Some(what) = skip {
-                self.files.push(file);
-                self.diff.push(DiffLine::plain(LineKind::Info, format!("{what}  {}  →  {}", bytes(sizes.0), bytes(sizes.1))));
-                stats.push((change.label(), 0, 0));
-                continue;
+            if headers {
+                (self.diff[body - 1].old, self.diff[body - 1].new) = (Some(adds), Some(dels));
             }
-            let lang = Lang::detect(path);
-            file.colors = [&old, &new].map(|src| self.highlight.request(lang, src));
-            diff::lines(&old, &new, self.files.len(), &mut self.diff);
-            if source == Source::Staged && self.picking.as_ref() != Some(path) && !self.finds_removed(body) {
-                file.whole = diff::collapse(&mut self.diff, body);
-            }
-            file.lines.end = self.diff.len();
-            self.files.push(file);
-            stats.push(self.count_changes(change, header, body));
+            stats.push((change.label(), adds, dels));
         }
         stats
     }
 
-    fn finds_removed(&self, body: usize) -> bool {
-        let Some(search) = &self.search else { return false };
-        self.diff[body..].iter().any(|l| l.kind == LineKind::Del && !crate::search::find(&l.text, &search.input.text).is_empty())
+    fn push_kept(&mut self, (first, files, lines): Kept) -> (u32, u32) {
+        let (body, shift) = (self.diff.len(), self.files.len());
+        self.diff.extend(lines.into_iter().map(|l| DiffLine { file: l.file.max(first) - first + shift, ..l }));
+        let lines = body..self.diff.len();
+        self.files.extend(files.into_iter().map(|f| DiffFile { lines: lines.clone(), ..f }));
+        count_changes(self.files[shift..].iter().flat_map(|f| &f.whole))
     }
 
-    fn count_changes(&mut self, change: &Change, header: Option<usize>, body: usize) -> (String, u32, u32) {
-        let lines = self.files.last().and_then(|f| f.whole.as_deref()).unwrap_or(&self.diff[body..]);
-        let count = |kind| lines.iter().filter(|l| l.kind == kind).count() as u32;
-        let (adds, dels) = (count(LineKind::Add), count(LineKind::Del));
-        if let Some(i) = header {
-            self.diff[i].old = Some(adds);
-            self.diff[i].new = Some(dels);
+    fn push_file(&mut self, change: &Change, headers: bool) -> (u32, u32) {
+        let (body, first) = (self.diff.len(), self.files.len());
+        let sides: Vec<(Source, (Content, Content))> = if self.view == View::Status {
+            let layers = [(Source::Staged, change.staged), (Source::Unstaged, change.unstaged)];
+            layers.into_iter().filter(|(_, kind)| kind.is_some()).map(|(source, _)| (source, self.repo.sides(change, source == Source::Staged))).collect()
+        } else {
+            vec![(Source::Commit, (self.repo.blob(change.blobs[0]), self.repo.blob(change.blobs[1])))]
+        };
+        let sizes = (sides.first().map_or(0, |(_, (old, _))| old.size()), sides.last().map_or(0, |(_, (_, new))| new.size()));
+        let large = sides.iter().any(|(_, (old, new))| matches!(old, Content::Large(_)) || matches!(new, Content::Large(_)));
+        let data = |c: Content| if let Content::Data(d) = c { d } else { Vec::new() };
+        let sides: Vec<(Source, [Vec<u8>; 2])> = sides.into_iter().map(|(source, (old, new))| (source, [data(old), data(new)])).collect();
+        let binary = sides.iter().flat_map(|(_, sides)| sides).any(|data| diff::is_binary(data));
+        let lang = Lang::detect(&change.path);
+        for (source, [old, new]) in &sides {
+            let mut file = DiffFile { path: change.path.clone(), source: *source, colors: [None, None], lines: body..body + 1, whole: Vec::new() };
+            if !large && !binary {
+                file.colors = [old, new].map(|src| self.highlight.request(lang, src));
+                diff::lines(old, new, self.files.len(), &mut file.whole);
+            }
+            self.files.push(file);
         }
-        (change.label(), adds, dels)
+        if large || binary {
+            let what = if large { "large file" } else { "binary" };
+            self.diff.push(DiffLine::plain(LineKind::Info, format!("{what}  {}  →  {}", bytes(sizes.0), bytes(sizes.1))));
+            return (0, 0);
+        }
+        let count = count_changes(self.files[first..].iter().flat_map(|f| &f.whole));
+        if self.view == View::Status && count != (0, 0) {
+            let lines = self.overlay(&self.files[first..], &sides, headers);
+            self.diff.extend(lines);
+        } else if let Some(file) = self.files.last_mut() {
+            self.diff.append(&mut file.whole);
+        }
+        for file in &mut self.files[first..] {
+            file.lines = body..self.diff.len();
+        }
+        count
+    }
+
+    fn overlay(&self, files: &[DiffFile], sides: &[(Source, [Vec<u8>; 2])], headers: bool) -> Vec<DiffLine> {
+        let whole = |source| files.iter().find(|f| f.source == source).map_or(&[][..], |f| &f.whole);
+        let index = sides.iter().map(|(source, sides)| &sides[usize::from(*source == Source::Staged)]).next().map_or(&[][..], |d| d);
+        let short = index.iter().filter(|&&b| b == b'\n').count() < MAX_DIFF_LINES;
+        let term = self.search.as_ref().map_or("", |s| &s.input.text);
+        let found = |lines: &[DiffLine]| lines.iter().any(|l| l.kind == LineKind::Del && !crate::search::find(&l.text, term).is_empty());
+        let picked = |start| self.picking.as_ref().is_some_and(|(path, at)| *at == start && *path == files[0].path);
+        diff::overlay(whole(Source::Staged), whole(Source::Unstaged), index, short && !headers, |lines, start| picked(start) || found(lines))
     }
 
     pub fn line_highlights(&self, line: &DiffLine) -> Option<&[(usize, usize, Style)]> {
         let (new, index) = line.source_line()?;
-        let key = self.files.get(line.file)?.colors[new as usize]?;
+        let file = self.files.get(line.file)?;
+        let newest = self.files[line.file..].iter().take_while(|f| f.lines == file.lines).last()?;
+        let key = if new { newest.colors[1] } else { file.colors[0] }?;
         Some(self.highlight.get(key)?.get(index)?.as_slice())
     }
 
@@ -685,7 +694,7 @@ impl App {
     }
 
     fn scroll_by(&mut self, delta: isize) {
-        let max = self.main_len().saturating_sub(1);
+        let max = self.last_page().max(self.scroll);
         self.scroll = self.scroll.saturating_add_signed(delta).min(max);
         if self.scroll + self.page * 2 >= self.diff.len() {
             self.more_branch_log();
@@ -764,6 +773,16 @@ impl App {
         }
     }
 
+    pub fn inside(&self) -> bool {
+        self.focus == Focus::Diff
+            || match self.view {
+                View::Status => self.search.is_some(),
+                View::Branches => false,
+                View::Log => self.log.open.is_some() || !self.histories.is_empty(),
+                View::Github => self.github.log.is_some(),
+            }
+    }
+
     fn close(&mut self) {
         if self.view != View::Log {
             return;
@@ -823,7 +842,7 @@ impl App {
         let Some(term) = self.search.as_ref().map(|s| s.input.text.clone()) else { return };
         self.stop_lines();
         self.flush();
-        let hit = |l: &DiffLine| matches!(l.kind, LineKind::Add | LineKind::Del | LineKind::Context) && !crate::search::find(&l.text, &term).is_empty();
+        let hit = |l: &DiffLine| l.is_source() && !crate::search::find(&l.text, &term).is_empty();
         let at = if self.view == View::Status { self.cursor.at } else { self.scroll + 3 };
         let found = if forward {
             self.diff.iter().enumerate().skip(at + 1).find(|(_, l)| hit(l)).or_else(|| self.diff.iter().enumerate().find(|(_, l)| hit(l)))
@@ -969,6 +988,7 @@ impl App {
         if self.finding() {
             return self.find_key(key);
         }
+        let key = if key.code == KeyCode::Char('q') && !ctrl && self.inside() { KeyEvent::from(KeyCode::Esc) } else { key };
         let on_commit = self.on_commit();
         match key.code {
             KeyCode::Char('c') if ctrl => self.quit = true,
@@ -1033,6 +1053,10 @@ impl App {
 }
 
 type Rendered = (Vec<DiffLine>, Vec<DiffFile>);
+
+fn count_changes<'a>(lines: impl Iterator<Item = &'a DiffLine>) -> (u32, u32) {
+    lines.fold((0, 0), |(adds, dels), l| (adds + u32::from(l.kind == LineKind::Add), dels + u32::from(l.kind == LineKind::Del)))
+}
 
 const HIGHLIGHT_WAIT: Duration = Duration::from_millis(80);
 const SLOW_RENDER: Duration = Duration::from_millis(16);

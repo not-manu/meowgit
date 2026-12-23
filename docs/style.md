@@ -96,7 +96,8 @@ checking it in a test, beats copying it by hand.
 
 ## File names
 
-- Color only the extension part of a name (`main.`**`rs`**), not the whole name. The
+- With `extension_colors` on (off by default, like lazygit), color only the extension part
+  of a name (`main.`**`rs`**), not the whole name. The
   name stays in the normal text color.
 - Dotfiles (`.gitignore`, `.env`) are plain `#878580`.
 - Directories: a gray `+` (collapsed) or blue `-` (expanded) before the name, like
@@ -131,14 +132,21 @@ Leave two spaces between a block and the text after it.
 
 Match the delta setup used in lazygit (`~/.dotfiles/config/lazygit/config.yml`):
 
-- line numbers `{old:>4} {new:>4}` in `#878580`, a blank gutter, no `│` separators
-- hunk headers in `#878580`, no decoration
+- one column of line numbers in `#878580`, from the new file, like an nvim buffer. Removed
+  lines have none. The `+`, `-` or mark goes left of the number, no `│` separators
+- no `@@` headers, a blank line between the changed parts
 - file labels: modified none, added `+`, removed `-`, renamed `>`
 - added / removed lines as subtle green / red backgrounds, with stronger
   backgrounds for the changed words
-- staged files collapse to their result, with the marks mini.diff uses in nvim: green `▎`
-  added, yellow `▎` changed, red `▁` on the line above a removal. No backgrounds. A fully
-  deleted file still shows its removed lines
+- staged parts collapse to their result, with marks like mini.diff in nvim: green `▎` for
+  added and changed lines, red `▁` on the line above every removal, also when
+  something replaced it. A replaced first line has both. No yellow, no backgrounds.
+  A fully deleted file still shows its removed lines
+- a file shows whole, scrolled to its first change, also when it's partly staged: staged
+  parts are marks and the rest is red and green. Folders and commits show only the
+  changed parts
+- staging never moves the view or the cursor. Only `d` and `u` go to the next and
+  previous hunk
 
 ## Scrollbar
 
@@ -151,6 +159,12 @@ overflows.
 - Spinner: `| / - \` at 80ms.
 - Background work (fetch, push) shows as a short lowercase status in `#878580`, never
   a modal.
+
+## Going back
+
+`q` does what `esc` does: it leaves the diff, a commit, a log, a search or a popup. It
+quits only when there is nothing left to leave. The last hint says which, `q back` or
+`q quit`.
 
 ## Hints
 

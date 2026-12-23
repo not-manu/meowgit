@@ -95,10 +95,9 @@ impl Picker {
             };
         }
         match key.code {
-            KeyCode::Char('q') => self.done = Some(None),
             KeyCode::Char('c') if ctrl => self.done = Some(None),
-            KeyCode::Esc if !self.filter.text.is_empty() => self.set_filter(false),
-            KeyCode::Esc => self.done = Some(None),
+            KeyCode::Esc | KeyCode::Char('q') if !self.filter.text.is_empty() => self.set_filter(false),
+            KeyCode::Esc | KeyCode::Char('q') => self.done = Some(None),
             KeyCode::Char('/') => self.set_filter(true),
             KeyCode::Char('j') | KeyCode::Down => self.step(1),
             KeyCode::Char('k') | KeyCode::Up => self.step(-1),

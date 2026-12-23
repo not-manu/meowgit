@@ -1,11 +1,8 @@
-use std::cmp::Reverse;
 use std::ops::{Range, RangeInclusive};
 
 use imara_diff::{Algorithm, Diff, Hunk, InternedInput, sources::byte_lines};
 
 const CONTEXT: u32 = 3;
-const MAX_PAIRED: usize = 60;
-const MAX_COMPARED: usize = 200;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LineKind {
@@ -20,6 +17,7 @@ pub enum LineKind {
     Stat,
     Hunk,
     Context,
+    Rest,
     Add,
     Del,
     Info,
@@ -45,8 +43,8 @@ pub enum Source {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mark {
     Added,
-    Changed,
     Removed,
+    Replaced,
 }
 
 #[derive(Clone)]
@@ -55,7 +53,7 @@ pub struct DiffFile {
     pub source: Source,
     pub colors: [Option<u64>; 2],
     pub lines: Range<usize>,
-    pub whole: Option<Vec<DiffLine>>,
+    pub whole: Vec<DiffLine>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -68,11 +66,21 @@ pub struct DiffLine {
     pub emph: Option<Range<usize>>,
     pub unended: bool,
     pub mark: Option<Mark>,
+    pub head: bool,
+    pub at: Option<usize>,
 }
 
 impl DiffLine {
     pub fn plain(kind: LineKind, text: impl Into<String>) -> Self {
-        Self { kind, file: 0, old: None, new: None, text: text.into(), emph: None, unended: false, mark: None }
+        Self { kind, file: 0, old: None, new: None, text: text.into(), emph: None, unended: false, mark: None, head: false, at: None }
+    }
+
+    pub fn is_source(&self) -> bool {
+        self.kind.is_code() || self.kind == LineKind::Rest
+    }
+
+    pub fn opens(&self) -> bool {
+        self.kind == LineKind::Hunk || self.head
     }
 
     pub fn source_line(&self) -> Option<(bool, usize)> {
@@ -85,105 +93,159 @@ impl DiffLine {
 }
 
 pub fn hunk_at(lines: &[DiffLine], at: usize) -> Option<Range<usize>> {
-    let start = (0..=at).rev().find(|&i| lines.get(i).is_none_or(|l| !l.kind.is_code()))?;
-    if lines.get(start)?.kind != LineKind::Hunk {
+    let start = (0..=at).rev().find(|&i| lines.get(i).is_none_or(|l| l.opens() || !l.kind.is_code()))?;
+    if !lines.get(start)?.opens() {
         return None;
     }
-    let len = lines[start + 1..].iter().take_while(|l| l.kind.is_code()).count();
+    let len = lines[start + 1..].iter().take_while(|l| l.kind.is_code() && !l.head).count();
     Some(start..start + 1 + len)
 }
 
 pub fn next_hunk(lines: &[DiffLine], from: usize) -> Option<Range<usize>> {
-    let start = lines.iter().skip(from).position(|l| l.kind == LineKind::Hunk)?;
+    let start = lines.iter().skip(from).position(DiffLine::opens)?;
     hunk_at(lines, from + start)
 }
 
 pub fn previous_hunk(lines: &[DiffLine], before: usize) -> Option<Range<usize>> {
-    hunk_at(lines, lines[..before].iter().rposition(|l| l.kind == LineKind::Hunk)?)
+    hunk_at(lines, lines[..before].iter().rposition(DiffLine::opens)?)
 }
 
-pub fn collapse(lines: &mut Vec<DiffLine>, start: usize) -> Option<Vec<DiffLine>> {
-    if !lines[start..].iter().any(|l| l.kind.is_code() && l.kind != LineKind::Del) {
-        return None;
-    }
-    let whole = lines.split_off(start);
-    let mut top = false;
-    for block in whole.chunk_by(|a, b| a.kind.is_change() && b.kind.is_change()) {
-        if !block[0].kind.is_change() {
-            let mark = (block[0].kind.is_code() && std::mem::take(&mut top)).then_some(Mark::Removed);
-            lines.push(DiffLine { mark, ..block[0].clone() });
+struct Block {
+    at: Range<usize>,
+    dels: usize,
+    old: usize,
+    new: usize,
+}
+
+pub fn block_at(whole: &[DiffLine], at: usize) -> Range<usize> {
+    let start = whole[..at].iter().rposition(|l| !l.kind.is_change()).map_or(0, |i| i + 1);
+    start..at + whole[at..].iter().take_while(|l| l.kind.is_change()).count()
+}
+
+fn blocks(whole: &[DiffLine]) -> Vec<Block> {
+    let (mut blocks, mut old, mut new, mut i) = (Vec::new(), 0, 0, 0);
+    while let Some(line) = whole.get(i) {
+        if line.kind.is_change() {
+            let at = block_at(whole, i);
+            let dels = whole[at.clone()].iter().filter(|l| l.kind == LineKind::Del).count();
+            let adds = at.len() - dels;
+            i = at.end;
+            blocks.push(Block { at, dels, old, new });
+            (old, new) = (old + dels, new + adds);
             continue;
         }
-        let (dels, adds) = block.split_at(block.partition_point(|l| l.kind == LineKind::Del));
-        let mut left = adds.iter();
-        for mark in pair_up(dels, adds) {
-            if mark != Mark::Removed {
-                lines.extend(left.next().map(|l| DiffLine { mark: Some(mark), ..l.clone() }));
-                continue;
-            }
-            match lines[start..].last_mut().filter(|l| l.kind.is_code()) {
-                Some(above) => above.mark = above.mark.or(Some(Mark::Removed)),
-                None => top = true,
-            }
+        if let (Some(o), Some(n)) = (line.old, line.new) {
+            (old, new) = (o as usize, n as usize);
         }
+        i += 1;
     }
-    Some(whole)
+    blocks
 }
 
-fn pair_up(dels: &[DiffLine], adds: &[DiffLine]) -> Vec<Mark> {
-    const STEPS: [(Mark, usize, usize); 3] = [(Mark::Changed, 1, 1), (Mark::Removed, 1, 0), (Mark::Added, 0, 1)];
-    let (rows, cols) = (dels.len(), adds.len());
-    match (rows, cols) {
-        (0, _) => return vec![Mark::Added; cols],
-        (_, 0) => return vec![Mark::Removed; rows],
-        _ if rows + cols > MAX_PAIRED => return vec![Mark::Changed; cols],
-        _ => {}
+enum Slot {
+    Rest { text: usize, new: u32 },
+    Line(DiffLine),
+}
+
+impl Slot {
+    fn number(&self) -> Option<usize> {
+        match self {
+            Slot::Rest { new, .. } => Some(*new as usize),
+            Slot::Line(line) => line.new.map(|n| n as usize),
+        }
     }
-    let mut best = vec![[None; 3]; (rows + 1) * (cols + 1)];
-    for (row, col) in (0..=rows).flat_map(|row| (0..=cols).map(move |col| (row, col))).skip(1) {
-        for (step, (mark, down, right)) in STEPS.into_iter().enumerate() {
-            if row < down || col < right {
-                continue;
+
+    fn shift(self, by: i64) -> Self {
+        let moved = |n: u32| (n as i64 + by) as u32;
+        match self {
+            Slot::Rest { text, new } => Slot::Rest { text, new: moved(new) },
+            Slot::Line(line) => Slot::Line(DiffLine { new: line.new.map(moved), ..line }),
+        }
+    }
+}
+
+pub fn overlay(staged: &[DiffLine], unstaged: &[DiffLine], index: &[u8], full: bool, open: impl Fn(&[DiffLine], usize) -> bool) -> Vec<DiffLine> {
+    let texts: Vec<&[u8]> = index.split_inclusive(|&b| b == b'\n').collect();
+    let slots = edited(folded(staged, &texts, open), unstaged);
+    let mut keep = vec![full; slots.len()];
+    for (i, _) in slots.iter().enumerate().filter(|(_, slot)| !full && matches!(slot, Slot::Line(_))) {
+        let end = (i + 1 + CONTEXT as usize).min(keep.len());
+        keep[i.saturating_sub(CONTEXT as usize)..end].fill(true);
+    }
+    let file = unstaged.first().or(staged.first()).map_or(0, |l| l.file);
+    let (mut lines, mut gap) = (Vec::new(), false);
+    for (slot, keep) in slots.into_iter().zip(keep) {
+        if !keep {
+            gap = !lines.is_empty();
+            continue;
+        }
+        if std::mem::take(&mut gap) {
+            lines.push(DiffLine::plain(LineKind::Info, ""));
+        }
+        lines.push(match slot {
+            Slot::Rest { text, new } => DiffLine { file, new: Some(new), ..DiffLine::plain(LineKind::Rest, render(texts[text])) },
+            Slot::Line(line) => line,
+        });
+    }
+    lines
+}
+
+fn folded(staged: &[DiffLine], texts: &[&[u8]], open: impl Fn(&[DiffLine], usize) -> bool) -> Vec<Slot> {
+    let rest = |n: usize| Slot::Rest { text: n, new: n as u32 + 1 };
+    let line = |i: usize, mark, head| Slot::Line(DiffLine { mark, head, at: Some(i), ..staged[i].clone() });
+    let (mut slots, mut done) = (Vec::with_capacity(texts.len()), 0);
+    for Block { at, dels, new, .. } in blocks(staged) {
+        slots.extend((done..new).map(rest));
+        done = new + at.len() - dels;
+        if texts.is_empty() || open(&staged[at.clone()], at.start) {
+            slots.extend(at.clone().map(|i| line(i, None, i == at.start)));
+            continue;
+        }
+        let cut = |n: usize| {
+            let text = DiffLine::plain(LineKind::Context, render(texts[n]));
+            Slot::Line(DiffLine { file: staged[at.start].file, new: Some(n as u32 + 1), mark: Some(Mark::Removed), head: true, at: Some(at.start), ..text })
+        };
+        let adds = at.start + dels..at.end;
+        let (mut mark, mut head) = (Mark::Added, true);
+        match (dels, new) {
+            (0, _) => {}
+            (_, 0) if adds.is_empty() => {
+                slots.push(cut(0));
+                done = 1;
             }
-            let from = (row - down) * (cols + 1) + col - right;
-            let same = if mark == Mark::Changed { alike(&dels[row - 1].text, &adds[col - 1].text) } else { 0 };
-            let score = |last: usize| match best[from][last] {
-                Some(((chars, Reverse(turns)), _)) => Some(((chars + same, Reverse(turns + usize::from(last != step))), last)),
-                None => (from == 0).then_some(((same, Reverse(0)), step)),
-            };
-            let found = (0..3).filter_map(score).max_by_key(|(score, _)| *score);
-            best[row * (cols + 1) + col][step] = found;
+            (_, 0) => mark = Mark::Replaced,
+            _ => {
+                slots.pop();
+                slots.push(cut(new - 1));
+                head = false;
+            }
+        }
+        for i in adds {
+            slots.push(line(i, Some(std::mem::replace(&mut mark, Mark::Added)), std::mem::take(&mut head)));
         }
     }
-    let (mut row, mut col, mut marks) = (rows, cols, Vec::new());
-    let mut step = (0..3).rev().max_by_key(|&s| best[rows * (cols + 1) + cols][s].map(|(score, _)| score)).unwrap_or(0);
-    while let Some((_, last)) = best[row * (cols + 1) + col][step] {
-        let (mark, down, right) = STEPS[step];
-        marks.push(mark);
-        (row, col, step) = (row - down, col - right, last);
-    }
-    marks.reverse();
-    marks
+    slots.extend((done..texts.len()).map(rest));
+    slots
 }
 
-fn alike(a: &str, b: &str) -> usize {
-    let mut row = vec![0; b.len().min(MAX_COMPARED) + 1];
-    for x in a.bytes().take(MAX_COMPARED) {
-        let mut corner = 0;
-        for (i, y) in b.bytes().take(MAX_COMPARED).enumerate() {
-            let above = row[i + 1];
-            row[i + 1] = if x == y { corner + 1 } else { above.max(row[i]) };
-            corner = above;
+fn edited(slots: Vec<Slot>, unstaged: &[DiffLine]) -> Vec<Slot> {
+    let mut out = Vec::with_capacity(slots.len() + unstaged.len());
+    let (mut slots, mut shift) = (slots.into_iter().peekable(), 0);
+    for Block { at, dels, old, .. } in blocks(unstaged) {
+        while let Some(slot) = slots.next_if(|s| s.number().is_none_or(|n| n <= old)) {
+            out.push(slot.shift(shift));
         }
+        while let Some(slot) = slots.next_if(|s| s.number().is_none_or(|n| n <= old + dels)) {
+            out.extend(Some(slot).filter(|s| s.number().is_none()));
+        }
+        out.extend(at.clone().map(|i| Slot::Line(DiffLine { head: i == at.start, at: Some(i), ..unstaged[i].clone() })));
+        if let Some(Slot::Line(line)) = slots.peek_mut() {
+            line.head = true;
+        }
+        shift += at.len() as i64 - 2 * dels as i64;
     }
-    row[row.len() - 1]
-}
-
-pub fn whole_hunk(shown: &[DiffLine], at: usize, whole: &[DiffLine]) -> Option<Range<usize>> {
-    let header = |l: &&DiffLine| l.kind == LineKind::Hunk;
-    let nth = shown[..=at].iter().filter(header).count().checked_sub(1)?;
-    let start = whole.iter().enumerate().filter(|(_, l)| header(l)).nth(nth)?.0;
-    hunk_at(whole, start)
+    out.extend(slots.map(|s| s.shift(shift)));
+    out
 }
 
 #[derive(PartialEq, Debug)]
@@ -300,6 +362,8 @@ pub fn lines(old: &[u8], new: &[u8], file: usize, out: &mut Vec<DiffLine>) {
         emph: None,
         unended: !input.interner[*token].ends_with(b"\n"),
         mark: None,
+        head: false,
+        at: None,
     };
     let before_len = input.before.len() as u32;
     let mut i = 0;

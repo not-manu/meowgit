@@ -11,8 +11,9 @@ use crate::themes;
 pub static HINTS: Setting = Setting { key: "hints", label: "show keys in the bottom bar", default: Value::Bool(true) };
 pub static AVATARS: Setting = Setting { key: "avatars", label: "profile pictures instead of letters", default: Value::Bool(true) };
 pub static ICONS: Setting = Setting { key: "icons", label: "file icons, needs a nerd font", default: Value::Bool(true) };
+pub static EXTENSIONS: Setting = Setting { key: "extension_colors", label: "colored file extensions", default: Value::Bool(false) };
 pub static THEME: Setting = Setting { key: "theme", label: "colors", default: Value::Text(Cow::Borrowed(themes::DEFAULT)) };
-pub static ALL: [&Setting; 4] = [&THEME, &HINTS, &AVATARS, &ICONS];
+pub static ALL: [&Setting; 5] = [&THEME, &HINTS, &AVATARS, &ICONS, &EXTENSIONS];
 
 pub struct Setting {
     pub key: &'static str,

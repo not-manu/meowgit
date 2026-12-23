@@ -67,7 +67,7 @@ pub fn draw_picker(f: &mut Frame, picker: &mut Picker) {
         _ if !picker.hints => &[],
         (true, _) => &[("enter", "open"), ("esc", "cancel")],
         (false, true) => &[("enter", "open"), ("/", "filter"), ("q", "quit")],
-        (false, false) => &[("enter", "open"), ("/", "new filter"), ("esc", "clear"), ("q", "quit")],
+        (false, false) => &[("enter", "open"), ("/", "new filter"), ("esc", "clear")],
     };
     let home = std::env::var("HOME").unwrap_or_default();
     let root = picker.root.to_string_lossy();

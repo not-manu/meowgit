@@ -7,7 +7,7 @@ use ratatui::widgets::Paragraph;
 use super::github::state_glyph;
 use super::{spans_width, spinner};
 use crate::app::App;
-use crate::config::ICONS;
+use crate::config::{EXTENSIONS, ICONS};
 use crate::format::ago;
 use crate::git::{Change, Commit, Kind, Sync};
 use crate::icons;
@@ -25,20 +25,20 @@ pub(super) fn draw_tree(f: &mut Frame, app: &App, tree: &TreeView, commit: bool,
         return;
     }
     let height = area.height as usize;
-    let icons = app.config.on(&ICONS);
+    let (icons, extensions) = (app.config.on(&ICONS), app.config.on(&EXTENSIONS));
     let lines: Vec<Line> = tree.rows[top..]
         .iter()
         .take(height)
         .enumerate()
         .map(|(i, row)| {
-            let line = tree_line(row, &tree.changes, commit, icons, area.width as usize);
+            let line = tree_line(row, &tree.changes, commit, icons, extensions, area.width as usize);
             if top + i == tree.sel { line.style(Style::new().bg(cursor)) } else { line }
         })
         .collect();
     f.render_widget(Paragraph::new(lines), area);
 }
 
-fn tree_line<'a>(row: &'a Row, changes: &[Change], commit: bool, icons: bool, width: usize) -> Line<'a> {
+fn tree_line<'a>(row: &'a Row, changes: &[Change], commit: bool, icons: bool, extensions: bool, width: usize) -> Line<'a> {
     let mut spans = vec![Span::raw("  ")];
     for level in 0..row.depth {
         spans.push(if level == 0 { Span::raw("  ") } else { Span::styled("│ ", Style::new().fg(UI)) });
@@ -56,7 +56,7 @@ fn tree_line<'a>(row: &'a Row, changes: &[Change], commit: bool, icons: bool, wi
     let change = &changes[i];
     spans.push(if icons { icon_span(&row.name) } else { Span::raw("  ") });
     let staged = if commit { None } else { stage_color(std::iter::once(change)) };
-    match (staged, theme::ext_span(&row.name)) {
+    match (staged, theme::ext_span(&row.name).filter(|_| extensions)) {
         (None, Some((start, ext_fg))) => {
             spans.push(Span::styled(&row.name[..start], Style::new().fg(TX)));
             spans.push(Span::styled(&row.name[start..], Style::new().fg(ext_fg)));

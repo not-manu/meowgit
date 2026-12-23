@@ -113,7 +113,7 @@ impl App {
         match self.view {
             View::Status if self.selecting() => {
                 add("space", if self.on_staged() { "unstage selected lines" } else { "stage selected lines" }, KeyCode::Char(' '));
-                add("d", "discard selected lines", KeyCode::Char('d'));
+                add("x", "discard selected lines", KeyCode::Char('x'));
                 add("j", "extend selection down", KeyCode::Char('j'));
                 add("k", "extend selection up", KeyCode::Char('k'));
                 add("o", "move the other end of the selection", KeyCode::Char('o'));
@@ -122,9 +122,9 @@ impl App {
             View::Status if self.on_hunks() => {
                 add("space", if self.on_staged() { "unstage hunk" } else { "stage hunk" }, KeyCode::Char(' '));
                 add("v", "select lines", KeyCode::Char('v'));
-                add("d", "discard hunk", KeyCode::Char('d'));
-                add("j", "next hunk", KeyCode::Char('j'));
-                add("k", "previous hunk", KeyCode::Char('k'));
+                add("x", "discard hunk", KeyCode::Char('x'));
+                add("d", "next hunk", KeyCode::Char('d'));
+                add("u", "previous hunk", KeyCode::Char('u'));
                 add("c", "commit staged changes", KeyCode::Char('c'));
                 add("a", "stage or unstage all", KeyCode::Char('a'));
                 add("/", "grep changes", KeyCode::Char('/'));
@@ -177,7 +177,7 @@ impl App {
         add("0", if self.view == View::Github { "focus github view" } else { "focus diff" }, KeyCode::Char('0'));
         add("tab", "next panel", KeyCode::Tab);
         add("shift-tab", "previous panel", KeyCode::BackTab);
-        add("q", "quit", KeyCode::Char('q'));
+        add("q", if self.inside() { "back" } else { "quit" }, KeyCode::Char('q'));
         list.push(Command::new(",", "settings", Do::Settings));
         list.extend(self.settings());
         if self.view == View::Github {
