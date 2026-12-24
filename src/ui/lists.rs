@@ -45,8 +45,11 @@ fn tree_line<'a>(row: &'a Row, changes: &[Change], commit: bool, icons: bool, ex
     }
     let Some(i) = row.change else {
         let staged = if commit { None } else { stage_color(changes.iter().filter(|c| row.contains(&c.path))) };
-        let (marker, marker_fg) = if row.expanded { ('-', BLUE) } else { ('+', GREY) };
-        let marker = if icons { icons::folder(row.expanded) } else { marker };
+        let (marker, marker_fg) = match (icons, row.expanded) {
+            (true, open) => (icons::folder(open), BLUE),
+            (false, true) => ('-', BLUE),
+            (false, false) => ('+', GREY),
+        };
         let name = Style::new().fg(staged.unwrap_or(BLUE));
         let name = if row.expanded { name.add_modifier(Modifier::BOLD) } else { name };
         spans.push(Span::styled(format!("{marker} "), Style::new().fg(staged.unwrap_or(marker_fg))));
