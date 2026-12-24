@@ -8,7 +8,7 @@
   rebases, hooks, and ssh pushes.
 - **Network never blocks.** Fetches run in the background.
 - **Fast cold.** No daemon, no resident process, no cache warming. `q` quits.
-- **Plain.** ASCII, square borders, Flexoki, colored extensions instead of icons.
+- **Plain.** Square borders, Flexoki, icons only where they help.
 - **Keyboard only.** No mouse, plugins, or config DSL.
 
 ## Scope
