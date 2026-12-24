@@ -138,7 +138,7 @@ Match the delta setup used in lazygit (`~/.dotfiles/config/lazygit/config.yml`):
 - no `@@` headers, a blank line between the changed parts
 - the title row is the open file or folder, bold blue with its icon like the file headings in
   a folder, then `unstaged changes`, `staged changes` or `partly staged`. `0 diff` is at the
-  right end, above the scrollbar's colors, and an empty row follows
+  right end, above the scrollbar, and an empty row follows
 - the panel has three empty columns on both sides
 - file labels: modified none, added `+`, removed `-`, renamed `>`
 - added / removed lines as subtle green / red backgrounds, with stronger
@@ -176,8 +176,8 @@ the selected row moves along only when it would leave the screen.
 
 Text always stops two columns before the bar, in the lists and the diff.
 
-The diff panel has the same one, right of the text. For files and folders in the files panel, a
-second line right of it shows where the changes are, with an empty column on both sides. It's
+The diff panel has the same one at its right edge. For files and folders in the files panel, a
+second line left of it shows where the changes are, with an empty column between them. It's
 only the colors, a `┃` per change and nothing in between:
 
 - added or changed `#434A23`, only removed `#612B26`

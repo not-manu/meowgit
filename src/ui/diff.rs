@@ -160,8 +160,8 @@ pub(super) fn draw_diff(f: &mut Frame, app: &App, area: Rect) {
             cell.bg = UI_2;
         }
     }
-    draw_scrollbar(f, bar, first, app.diff.len());
-    f.render_widget(Paragraph::new(change_marks(app, bar.height as usize)), Rect { x: bar.right() + 2, width: 1, ..bar });
+    f.render_widget(Paragraph::new(change_marks(app, bar.height as usize)), Rect { x: bar.right(), width: 1, ..bar });
+    draw_scrollbar(f, Rect { width: bar.width + 2, ..bar }, first, app.diff.len());
 }
 
 fn change_marks(app: &App, height: usize) -> Vec<Line<'static>> {
