@@ -17,6 +17,7 @@ mod logs;
 mod palette;
 mod picker;
 mod popup;
+mod scrollbar;
 mod search;
 mod text;
 mod theme;

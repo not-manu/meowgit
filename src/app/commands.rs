@@ -137,7 +137,8 @@ impl App {
             }
             View::Status => {
                 add("c", "commit staged changes", KeyCode::Char('c'));
-                add("space", "stage or unstage", KeyCode::Char(' '));
+                add("space", self.stage_label(), KeyCode::Char(' '));
+                add("u", "unstage the whole file", KeyCode::Char('u'));
                 add("a", "stage or unstage all", KeyCode::Char('a'));
                 add("d", "discard changes", KeyCode::Char('d'));
                 add("/", "grep changes", KeyCode::Char('/'));

@@ -14,7 +14,7 @@ use gix::status::index_worktree::iter::Summary;
 
 use crate::highlight;
 
-pub use stage::{IndexOp, Patch};
+pub use stage::{Entry, IndexOp, Patch};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -127,6 +127,7 @@ pub struct Repo {
     pub repo: gix::Repository,
     index: gix::worktree::Index,
     held: HashMap<String, stage::Held>,
+    bases: HashMap<String, stage::Base>,
     filters: RefCell<Option<stage::Filters>>,
 }
 
@@ -147,7 +148,7 @@ impl Repo {
     }
 
     fn with(repo: gix::Repository) -> Self {
-        Self { index: empty_index(&repo), repo, held: HashMap::new(), filters: RefCell::new(None) }
+        Self { index: empty_index(&repo), repo, held: HashMap::new(), bases: HashMap::new(), filters: RefCell::new(None) }
     }
 
     pub fn overview(&self, count: usize) -> Overview {

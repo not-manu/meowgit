@@ -24,7 +24,8 @@ use self::diff::draw_diff;
 use self::github::{draw_list, draw_view};
 use self::lists::{draw_branches, draw_commits, draw_tree, row_width};
 use self::overlay::{draw_palette, draw_popup};
-use crate::app::{App, Focus, Hits, PanelHit, View};
+use crate::app::{App, Focus, Hits, PanelHit, Review, View};
+use crate::scrollbar::thumb;
 use crate::theme::*;
 
 pub use logs::{height as log_height, room as log_room};
@@ -38,9 +39,9 @@ fn layout(f: &mut Frame, widest: usize) -> [Rect; 3] {
         Layout::vertical([Constraint::Fill(1), Constraint::Length(1), Constraint::Length(1)]).areas(body);
     let left_width = (widest as u16 + 6).max(main.width * 3 / 10).clamp(44, (main.width * 2 / 5).max(44));
     let [left, _, right] =
-        Layout::horizontal([Constraint::Length(left_width), Constraint::Length(3), Constraint::Fill(1)]).areas(main);
+        Layout::horizontal([Constraint::Length(left_width + 1), Constraint::Length(3), Constraint::Fill(1)]).areas(main);
     f.render_widget(Paragraph::new("").style(Style::new().bg(BLACK)), Rect { height: screen.height, ..left });
-    let inner = Rect { y: left.y + 1, height: left.height.saturating_sub(1), ..left };
+    let inner = Rect { y: left.y + 1, width: left.width.saturating_sub(1), height: left.height.saturating_sub(1), ..left };
     let right = Rect { y: right.y + 1, height: right.height.saturating_sub(1), ..right };
     [inner, right, status]
 }
@@ -92,22 +93,27 @@ fn draw_panel(f: &mut Frame, app: &App, view: View, area: Rect, hits: &mut Hits)
     title.extend(panel_title(n, name, focus));
     let loading = app.loading(view);
     if let Some(history) = app.histories.last().filter(|_| view == View::Log && app.log.open.is_none()) {
-        let room = (area.width as usize).saturating_sub(spans_width(&title) + format!("  {len} of {len}").len().max(12) + 7);
+        let room = (area.width as usize).saturating_sub(spans_width(&title) + 7);
         title.push(Span::styled(short_path(&history.path, room), Style::new().fg(TX2)));
     }
-    if len > 0 {
-        let count = match github::counter(&app.github).filter(|_| view == View::Github) {
-            Some(problem) => Span::styled(format!("  {problem}"), Style::new().fg(TX2)),
-            None if spans_width(&title) + 6 + 2 * len.to_string().len() < area.width as usize => Span::styled(format!("  {} of {len}", sel + 1), Style::new().fg(TX3)),
-            None => Span::styled(format!("  {}/{len}", sel + 1), Style::new().fg(TX3)),
-        };
+    let review = Some(app.review()).filter(|r| view == View::Status && r.total > 0);
+    if let Some(problem) = github::problem(&app.github).filter(|_| view == View::Github && len > 0) {
         let room = (area.width as usize).saturating_sub(if loading { 7 } else { 1 });
-        title.extend(Some(count).filter(|c| spans_width(&title) + c.width() <= room));
+        let problem = Span::styled(format!("  {problem}"), Style::new().fg(TX2));
+        title.extend(Some(problem).filter(|p| spans_width(&title) + p.width() <= room));
+    }
+    if let Some(bar) = review.as_ref().map(review_bar) {
+        let start = (area.width as usize).saturating_sub(bar.width()) / 2;
+        if let Some(gap) = start.checked_sub(spans_width(&title)) {
+            title.push(Span::raw(" ".repeat(gap)));
+            title.extend(bar.spans);
+        }
     }
     f.render_widget(Paragraph::new(Line::from(title)), Rect { height: 1, ..area });
-    if loading {
-        let dots = Paragraph::new(Line::styled(spinner(), Style::new().fg(TX2))).alignment(Alignment::Right);
-        f.render_widget(dots, Rect { x: area.x + 1, width: area.width.saturating_sub(4), height: 1, ..area });
+    if loading || review.is_some_and(|r| r.staged == r.total) {
+        let (text, fg) = if loading { (spinner(), TX2) } else { ("^.^", GREEN) };
+        let corner = Rect { width: area.width.saturating_sub(3), height: 1, ..area };
+        f.render_widget(Paragraph::new(Line::styled(text, Style::new().fg(fg))).alignment(Alignment::Right), corner);
     }
     let list = Rect { x: area.x + 1, y: area.y + 1, width: area.width.saturating_sub(2), height: area.height.saturating_sub(2) };
     let height = list.height as usize;
@@ -129,7 +135,8 @@ fn draw_panel(f: &mut Frame, app: &App, view: View, area: Rect, hits: &mut Hits)
         },
         View::Github => draw_list(f, app, cursor, list, top),
     }
-    hits.panels.push(PanelHit { view, area, list, top, sel });
+    draw_scrollbar(f, list, top, len);
+    hits.panels.push(PanelHit { view, area, list, top, sel, len });
 }
 
 fn draw_main(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
@@ -149,6 +156,15 @@ fn draw_main(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
         View::Github => draw_view(f, app, area, hits),
         _ => draw_diff(f, app, area),
     }
+}
+
+fn review_bar(&Review { staged, partly, total }: &Review) -> Line<'static> {
+    const CELLS: usize = 10;
+    let cells = |n: usize| if n == 0 { 0 } else { (n * CELLS / total).max(1) };
+    let green = cells(staged);
+    let yellow = if partly == 0 { 0 } else { cells(staged + partly).max(green + 1) - green };
+    let part = |n: usize, fg| Span::styled("━".repeat(n), Style::new().fg(fg));
+    Line::from(vec![part(green, GREEN), part(yellow, YELLOW), part(CELLS - green - yellow, UI_2)])
 }
 
 fn panel_title(n: &str, name: &str, focus: Option<bool>) -> [Span<'static>; 2] {
@@ -179,6 +195,13 @@ fn draw_rows(f: &mut Frame, lines: Vec<Line>, area: Rect) {
         f.buffer_mut().set_style(Rect { y, height: 1, ..area }, line.style);
     }
     f.render_widget(Paragraph::new(lines), area);
+}
+
+fn draw_scrollbar(f: &mut Frame, list: Rect, top: usize, len: usize) {
+    let Some(thumb) = thumb(top, len, list.height as usize) else { return };
+    let cell = |row| if thumb.contains(&row) { Line::styled("┃", Style::new().fg(TX3)) } else { Line::styled("│", Style::new().fg(UI)) };
+    let track: Vec<Line> = (0..list.height as usize).map(cell).collect();
+    f.render_widget(Paragraph::new(track), Rect { x: list.right(), width: 1, ..list });
 }
 
 fn rows(lines: &Range<usize>, scroll: usize, area: Rect) -> Rect {

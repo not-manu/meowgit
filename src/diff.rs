@@ -2,6 +2,8 @@ use std::ops::{Range, RangeInclusive};
 
 use imara_diff::{Algorithm, Diff, Hunk, InternedInput, sources::byte_lines};
 
+use crate::git::Entry;
+
 const CONTEXT: u32 = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -54,6 +56,20 @@ pub struct DiffFile {
     pub colors: [Option<u64>; 2],
     pub lines: Range<usize>,
     pub whole: Vec<DiffLine>,
+    pub recent: Option<Recent>,
+}
+
+#[derive(Clone)]
+pub struct Recent {
+    pub base: Entry,
+    pub colors: Option<u64>,
+    pub lines: Vec<DiffLine>,
+}
+
+impl Recent {
+    pub fn block_on(&self, line: u32) -> Option<Range<usize>> {
+        blocks(&self.lines).into_iter().find(|b| b.shown().contains(&(line as usize - 1))).map(|b| b.at)
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -126,6 +142,15 @@ struct Block {
     new: usize,
 }
 
+impl Block {
+    fn shown(&self) -> Range<usize> {
+        match self.at.len() - self.dels {
+            0 => self.new.saturating_sub(1)..self.new.max(1),
+            adds => self.new..self.new + adds,
+        }
+    }
+}
+
 pub fn block_at(whole: &[DiffLine], at: usize) -> Range<usize> {
     let start = whole[..at].iter().rposition(|l| !l.kind.is_change()).map_or(0, |i| i + 1);
     start..at + whole[at..].iter().take_while(|l| l.kind.is_change()).count()
@@ -173,9 +198,9 @@ impl Slot {
     }
 }
 
-pub fn overlay(staged: &[DiffLine], unstaged: &[DiffLine], index: &[u8], full: bool, open: impl Fn(&[DiffLine], usize) -> bool) -> Vec<DiffLine> {
+pub fn overlay(staged: &[DiffLine], recent: &[DiffLine], unstaged: &[DiffLine], index: &[u8], full: bool, open: impl Fn(&[DiffLine], usize) -> bool) -> Vec<DiffLine> {
     let texts: Vec<&[u8]> = index.split_inclusive(|&b| b == b'\n').collect();
-    let slots = edited(folded(staged, &texts, open), unstaged);
+    let slots = edited(folded(staged, recent, &texts, open), unstaged);
     let mut keep = vec![full; slots.len()];
     for (i, _) in slots.iter().enumerate().filter(|(_, slot)| !full && matches!(slot, Slot::Line(_))) {
         let end = (i + 1 + CONTEXT as usize).min(keep.len());
@@ -199,9 +224,10 @@ pub fn overlay(staged: &[DiffLine], unstaged: &[DiffLine], index: &[u8], full: b
     lines
 }
 
-fn folded(staged: &[DiffLine], texts: &[&[u8]], open: impl Fn(&[DiffLine], usize) -> bool) -> Vec<Slot> {
+fn folded(staged: &[DiffLine], recent: &[DiffLine], texts: &[&[u8]], open: impl Fn(&[DiffLine], usize) -> bool) -> Vec<Slot> {
     let rest = |n: usize| Slot::Rest { text: n, new: n as u32 + 1 };
     let line = |i: usize, mark, head| Slot::Line(DiffLine { mark, head, at: Some(i), ..staged[i].clone() });
+    let seams: Vec<Range<usize>> = blocks(recent).iter().map(Block::shown).collect();
     let (mut slots, mut done) = (Vec::with_capacity(texts.len()), 0);
     for Block { at, dels, new, .. } in blocks(staged) {
         slots.extend((done..new).map(rest));
@@ -229,8 +255,9 @@ fn folded(staged: &[DiffLine], texts: &[&[u8]], open: impl Fn(&[DiffLine], usize
                 head = false;
             }
         }
-        for i in adds {
-            slots.push(line(i, Some(std::mem::replace(&mut mark, Mark::Added)), std::mem::take(&mut head)));
+        for (n, i) in (new..).zip(adds) {
+            let seam = n > new && seams.iter().any(|s| s.start == n || s.end == n);
+            slots.push(line(i, Some(std::mem::replace(&mut mark, Mark::Added)), std::mem::take(&mut head) || seam));
         }
     }
     slots.extend((done..texts.len()).map(rest));

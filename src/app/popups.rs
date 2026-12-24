@@ -3,7 +3,7 @@ use crossterm::event::KeyEvent;
 use super::hunks::describe;
 use super::{App, View};
 use crate::edit::Edit;
-use crate::git::{Change, Commit, Sync};
+use crate::git::{Commit, Sync};
 use crate::popup::{Action, Item, Outcome, Popup};
 
 impl App {
@@ -49,7 +49,7 @@ impl App {
         if self.view != View::Status {
             return;
         }
-        let files: Vec<Change> = self.status.files().into_iter().map(|i| self.status.changes[i].clone()).collect();
+        let files = self.row_changes();
         let Some(row) = self.status.selected() else { return };
         let name = if row.path.is_empty() { "everything".to_string() } else { row.path.clone() };
         let mut items = vec![Item {

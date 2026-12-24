@@ -19,6 +19,13 @@ pub(super) struct Queue {
     failed: bool,
 }
 
+#[derive(Default)]
+pub struct Review {
+    pub staged: usize,
+    pub partly: usize,
+    pub total: usize,
+}
+
 fn worker() -> (Sender<IndexOp>, Receiver<Done>) {
     let (tx, ops) = channel();
     let (done, rx) = channel();
@@ -51,17 +58,46 @@ impl App {
         if self.view != View::Status {
             return;
         }
-        let files: Vec<&Change> = if all {
-            self.status.changes.iter().collect()
-        } else {
-            self.status.files().into_iter().map(|i| &self.status.changes[i]).collect()
-        };
+        let files = if all { self.status.changes.clone() } else { self.row_changes() };
         let stage = files.iter().any(|c| c.unstaged.is_some());
-        let paths: Vec<String> = files
-            .iter()
-            .filter(|c| !stage || c.unstaged.is_some())
-            .flat_map(|c| c.from.iter().chain([&c.path]).cloned())
-            .collect();
+        if let [file] = &files[..]
+            && !stage
+            && !all
+            && let Some(edit) = self.repo.rewind(&file.path)
+        {
+            self.send(IndexOp::Edit(edit));
+            return self.show_change(file);
+        }
+        self.set_stage(files, stage);
+    }
+
+    pub(super) fn unstage(&mut self) {
+        if self.view == View::Status {
+            self.set_stage(self.row_changes(), false);
+        }
+    }
+
+    pub(super) fn row_changes(&self) -> Vec<Change> {
+        self.status.files().into_iter().map(|i| self.status.changes[i].clone()).collect()
+    }
+
+    fn set_stage(&mut self, mut files: Vec<Change>, stage: bool) {
+        files.retain(|c| if stage { c.unstaged.is_some() } else { c.staged.is_some() });
+        if files.is_empty() {
+            if !self.all_changes.is_empty() {
+                self.error = Some("nothing staged".into());
+            }
+            return;
+        }
+        for file in &files {
+            if !stage {
+                self.repo.forget(&file.path);
+            } else if file.staged.is_some() {
+                self.repo.remember(file);
+                self.repo.set_whole(&file.path, true);
+            }
+        }
+        let paths: Vec<String> = files.iter().flat_map(|c| c.from.iter().chain([&c.path]).cloned()).collect();
         let mut changes = self.all_changes.clone();
         for c in changes.iter_mut().filter(|c| paths.contains(&c.path)) {
             if stage {
@@ -70,8 +106,11 @@ impl App {
                     (_, kind) => kind,
                 };
             } else {
-                let kind = c.staged.take();
-                c.unstaged = c.unstaged.or(if matches!(kind, Some(Kind::Added | Kind::Renamed | Kind::Copied)) { Some(Kind::Untracked) } else { kind });
+                c.unstaged = match (c.staged.take(), c.unstaged) {
+                    (Some(Kind::Added | Kind::Renamed | Kind::Copied), Some(Kind::Deleted)) => None,
+                    (Some(Kind::Added | Kind::Renamed | Kind::Copied), _) => Some(Kind::Untracked),
+                    (staged, unstaged) => unstaged.or(staged),
+                };
                 c.from = None;
             }
         }
@@ -88,8 +127,14 @@ impl App {
             Ok(edit) => {
                 self.land_after(&patch, false);
                 if let Some((file, _)) = self.picked() {
-                    self.highlight.blend(Lang::detect(&file.path), edit.data(), file.colors, &edit.origin);
+                    let base = file.recent.as_ref().filter(|_| patch.base.is_some());
+                    let colors = [base.map_or(file.colors[0], |recent| recent.colors), file.colors[1]];
+                    self.highlight.blend(Lang::detect(&file.path), edit.data(), colors, &edit.origin);
                 }
+                if !patch.staged {
+                    self.repo.remember(&patch.change);
+                }
+                self.forget_older(&patch);
                 self.send(IndexOp::Edit(edit));
                 self.show_change(&patch.change);
             }
@@ -101,10 +146,17 @@ impl App {
         match self.repo.discard_lines(patch) {
             Ok(()) => {
                 self.land_after(patch, true);
+                self.forget_older(patch);
                 self.show_change(&patch.change);
                 self.send(IndexOp::Check);
             }
             Err(e) => self.refuse(e),
+        }
+    }
+
+    fn forget_older(&mut self, patch: &Patch) {
+        if patch.staged && patch.base.is_none() {
+            self.repo.forget(&patch.change.path);
         }
     }
 
@@ -115,6 +167,7 @@ impl App {
 
     fn show_change(&mut self, change: &Change) {
         let now = self.repo.recheck(change);
+        self.repo.set_whole(&now.path, now.unstaged.is_none());
         for c in self.all_changes.iter_mut().filter(|c| c.path == now.path) {
             *c = now.clone();
         }
@@ -130,6 +183,35 @@ impl App {
             self.index.pending += 1;
             self.index.settling = true;
         }
+    }
+
+    pub fn review(&self) -> Review {
+        let mut review = Review { total: self.all_changes.len(), ..Default::default() };
+        for change in &self.all_changes {
+            match (change.staged, change.unstaged) {
+                (Some(_), None) => review.staged += 1,
+                (Some(_), Some(_)) => review.partly += 1,
+                _ => {}
+            }
+        }
+        review
+    }
+
+    pub fn has_edits(&self) -> bool {
+        self.row_change().is_some_and(|c| c.staged.is_some() && (c.unstaged.is_some() || self.repo.base(&c.path).is_some()))
+    }
+
+    pub fn stage_label(&self) -> &'static str {
+        match (self.row_change().is_none_or(|c| c.unstaged.is_some()), self.has_edits()) {
+            (true, false) => "stage",
+            (true, true) => "stage edits",
+            (false, true) => "unstage edits",
+            (false, false) => "unstage",
+        }
+    }
+
+    fn row_change(&self) -> Option<&Change> {
+        self.status.changes.get(self.status.selected()?.change?)
     }
 
     pub fn index_busy(&self) -> bool {

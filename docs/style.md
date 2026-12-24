@@ -127,7 +127,7 @@ Leave two spaces between a block and the text after it.
 - Tabs (like the tmux window list): ` 1 name  `, inactive number `#575653` and name
   `#878580`; the active tab sits on a `#282726` block with its name in `#B7B5AC`. No
   orange, no bold white.
-- Counters like `3 of 12` in `#878580`.
+- No `3 of 12` counters, the scrollbar shows where you are.
 
 ## Diffs
 
@@ -148,14 +148,27 @@ Match the delta setup used in lazygit (`~/.dotfiles/config/lazygit/config.yml`):
   changed parts
 - selected lines get the visual mode gray from nvim (`#343331`) over their own background.
   Copying them flashes orange, which fades into whatever is below it within 0.3 seconds
+- edits staged on top of an already staged version are hunks of their own, also inside a new
+  file, so `space` takes them out and leaves the older version staged. In the file list
+  `space` does that for the whole file and `u` unstages everything. mg only remembers the
+  older version while it's open
 - staging never moves the view or the cursor. Only `d` and `u` go to the next and
   previous hunk
 
+## Review bar
+
+The files panel shows how much is staged: ten `━` in the middle of its title row, green for
+staged files, yellow for partly staged ones and `#343331` for the rest. No number. It counts
+files, not lines, and ignores the grep filter. Once everything is staged, a green `^.^` sits
+where the spinner goes.
+
 ## Scrollbar
 
-Manu likes the one in the fff picker in nvim: a 1-column track of thin `│` with a
-thick `▊` thumb, both in the border color (`#403E3C`), only shown when the content
-overflows.
+The same one as the fff picker in nvim (`lua/picker.lua` there): a 1-column track of thin `│`
+in `#282726` with a `┃` thumb in `#575653`, only shown when the content overflows. Every
+list has it in the empty column at its right edge, so rows never move, with one more empty
+column between it and the diff panel. Dragging the thumb or clicking the track scrolls, and
+the selected row moves along only when it would leave the screen.
 
 ## Spinner and status
 

@@ -262,10 +262,17 @@ impl App {
             self.reveal();
             return None;
         }
+        let change = self.all_changes.iter().find(|c| c.path == file.path)?.clone();
+        let staged = file.source == Source::Staged;
+        let line = self.diff[lines.clone()].iter().find(|l| folded && l.kind == LineKind::Add).and_then(|l| file.whole[l.at?].new);
+        if let Some(recent) = &file.recent
+            && let Some(chosen) = line.and_then(|line| recent.block_on(line))
+        {
+            return Some(Patch { change, staged, base: Some(recent.base), lines: recent.lines.clone(), chosen });
+        }
         let first = self.diff[lines.start].at?;
         let chosen = if self.cursor.from.is_some() && !folded { first..self.diff[lines.end - 1].at? + 1 } else { diff::block_at(&file.whole, first) };
-        let change = self.all_changes.iter().find(|c| c.path == file.path)?.clone();
-        Some(Patch { change, staged: file.source == Source::Staged, lines: file.whole.clone(), chosen })
+        Some(Patch { change, staged, base: None, lines: file.whole.clone(), chosen })
     }
 
     fn nothing_picked(&self) -> &'static str {
@@ -283,7 +290,10 @@ impl App {
         let to = if patch.staged { Source::Unstaged } else { Source::Staged };
         let ours = |l: &DiffLine| l.at.is_some_and(|at| patch.chosen.contains(&at)) && self.files[l.file].source == from && self.files[l.file].path == patch.change.path;
         let start = self.diff.iter().position(ours);
-        let range = start.map(|start| start..start + self.diff[start..].iter().take_while(|l| ours(l)).count());
+        let range = match patch.base {
+            Some(_) => self.picked().map(|(_, lines)| lines),
+            None => start.map(|start| start..start + self.diff[start..].iter().take_while(|l| ours(l)).count()),
+        };
         let line = range.and_then(|range| spot(&self.diff, &self.files, range)).map_or(0, |s| s.line);
         self.landing = Some(Spot { path: patch.change.path.clone(), line, source: if discard { from } else { to } });
     }
@@ -371,7 +381,7 @@ pub(super) fn describe(patch: &Patch) -> (String, String) {
     let chosen = &patch.lines[patch.chosen.clone()];
     let (adds, dels) = (count(chosen, LineKind::Add), count(chosen, LineKind::Del));
     let new = if patch.staged { (Some(Kind::Added), None) } else { (None, Some(Kind::Untracked)) };
-    let born = (patch.change.staged, patch.change.unstaged) == new && adds == count(&patch.lines, LineKind::Add);
+    let born = patch.base.is_none() && (patch.change.staged, patch.change.unstaged) == new && adds == count(&patch.lines, LineKind::Add);
     let label = match (adds, dels) {
         _ if born => "delete the file".to_string(),
         (a, 0) => format!("remove {a} added"),
@@ -419,8 +429,8 @@ mod tests {
             lines
         };
         let (staged, unstaged) = (whole(head, index, 0), whole(index, work, 1));
-        let lines = diff::overlay(&staged, &unstaged, index.as_bytes(), full, |_, _| false);
-        let file = |source, whole| DiffFile { path: "a".into(), source, colors: [None, None], lines: 0..lines.len(), whole };
+        let lines = diff::overlay(&staged, &[], &unstaged, index.as_bytes(), full, |_, _| false);
+        let file = |source, whole| DiffFile { path: "a".into(), source, colors: [None, None], lines: 0..lines.len(), whole, recent: None };
         let files = vec![file(Source::Staged, staged), file(Source::Unstaged, unstaged)];
         (lines, files)
     }
@@ -449,6 +459,20 @@ mod tests {
         assert_eq!(show(&view(&old, &work, &work, true).0), ["%ZERO", "_line 4", "|FIVE", "|more", "_line 9", "_line 14", "|FIFTEEN"]);
         assert_eq!(show(&view(&old, &numbered(1..20), &numbered(1..20), true).0), ["_line 1"]);
         assert_eq!(show(&view("a\nb\n", "", "", true).0), ["-a", "-b"]);
+    }
+
+    #[test]
+    fn new_edits_in_a_staged_block_are_hunks_of_their_own() {
+        let base = numbered(0..10);
+        let index = base.replace("line 4\n", "FOUR\nfour\n").replace("line 8\n", "");
+        let whole = |old: &str| {
+            let mut lines = Vec::new();
+            diff::lines(old.as_bytes(), index.as_bytes(), 0, &mut lines);
+            lines
+        };
+        let shown = |recent: &[DiffLine]| hunks(&diff::overlay(&whole(""), recent, &[], index.as_bytes(), true, |_, _| false));
+        assert_eq!(shown(&[]), vec![0..10]);
+        assert_eq!(shown(&whole(&base)), vec![0..4, 4..6, 6..8, 8..9, 9..10]);
     }
 
     #[test]
@@ -529,14 +553,14 @@ mod tests {
         let mut lines = Vec::new();
         diff::lines(old.as_bytes(), new.as_bytes(), 0, &mut lines);
         let change = crate::git::Change { path: "src/a.rs".into(), ..Default::default() };
-        let patch = |chosen: Range<usize>, staged| Patch { change: change.clone(), staged, lines: lines.clone(), chosen };
+        let patch = |chosen: Range<usize>, staged| Patch { change: change.clone(), staged, base: None, lines: lines.clone(), chosen };
         let said = |p: &Patch| describe(p);
         assert_eq!(said(&patch(0..lines.len(), false)), ("discard lines 5-6 of a.rs".into(), "remove 2 added, bring back 1 deleted".into()));
         assert_eq!(said(&patch(4..5, true)), ("discard staged line 5 of a.rs".into(), "bring back 1 deleted, also in the index".into()));
         assert_eq!(said(&patch(6..7, false)), ("discard line 6 of a.rs".into(), "remove 1 added".into()));
         lines.clear();
         diff::lines(b"", b"one\ntwo\n", 0, &mut lines);
-        let patch = |chosen: Range<usize>, kind| Patch { change: crate::git::Change { unstaged: Some(kind), ..change.clone() }, staged: false, lines: lines.clone(), chosen };
+        let patch = |chosen: Range<usize>, kind| Patch { change: crate::git::Change { unstaged: Some(kind), ..change.clone() }, staged: false, base: None, lines: lines.clone(), chosen };
         assert_eq!(said(&patch(0..3, Kind::Untracked)).1, "delete the file");
         assert_eq!(said(&patch(1..2, Kind::Untracked)).1, "remove 1 added");
         assert_eq!(said(&patch(0..3, Kind::Modified)).1, "remove 2 added");

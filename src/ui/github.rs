@@ -36,7 +36,7 @@ pub(super) fn title(app: &App, width: usize) -> String {
     title[..prefix(&title, width)].to_string()
 }
 
-pub(super) fn counter(github: &Github) -> Option<&'static str> {
+pub(super) fn problem(github: &Github) -> Option<&'static str> {
     match github.trouble()? {
         Trouble::Offline => Some("offline"),
         _ => Some("not updated"),

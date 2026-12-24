@@ -14,7 +14,7 @@ use ratatui::style::Style;
 
 use crate::avatar::Avatars;
 use crate::config::{self, Config};
-use crate::diff::{self, DiffFile, DiffLine, LineKind, Source};
+use crate::diff::{self, DiffFile, DiffLine, LineKind, Recent, Source};
 use crate::format::{ago, bytes, date};
 use crate::graph::Graph;
 use crate::git::{Branch, Change, Commit, Content, Overview, Push, Repo, Shortstat, SyncSets};
@@ -23,12 +23,14 @@ use crate::highlight::{self, Lang};
 use crate::popup::Popup;
 use crate::edit::Event;
 use crate::palette::{Do, Page, Palette};
+use crate::scrollbar::Grab;
 use crate::search::Search;
 use crate::themes::Theme;
 use crate::tree::{Nav, TreeView};
 use self::history::History;
 use self::hunks::{Cursor, Flash, Kept, Shown, Spot};
 use self::stage::Queue;
+pub use self::stage::Review;
 
 const MAX_DIFF_LINES: usize = 5000;
 const LOG_PAGE: usize = 200;
@@ -61,6 +63,7 @@ pub struct PanelHit {
     pub list: Rect,
     pub top: usize,
     pub sel: usize,
+    pub len: usize,
 }
 
 #[derive(PartialEq)]
@@ -121,6 +124,7 @@ pub struct App {
     pub cursor: Cursor,
     pub flash: Option<Flash>,
     grab: Option<(usize, u16)>,
+    bar: Option<(View, Grab)>,
     rendered: std::collections::HashMap<gix::ObjectId, Rendered>,
     pub scroll: usize,
     pub page: usize,
@@ -182,6 +186,7 @@ impl App {
             cursor: Cursor::default(),
             flash: None,
             grab: None,
+            bar: None,
             rendered: std::collections::HashMap::new(),
             scroll: 0,
             page: 20,
@@ -242,6 +247,7 @@ impl App {
         let (mut warmup, empty) = (highlight::Warmup::default(), self.status.rows.is_empty());
         match self.repo.status(|path| if empty { warmup.found(path) }) {
             Ok(changes) => {
+                self.repo.forget_stale(&changes);
                 self.all_changes = changes;
                 if let Some(s) = &mut self.search {
                     s.start(&self.all_changes);
@@ -601,10 +607,15 @@ impl App {
         let binary = sides.iter().flat_map(|(_, sides)| sides).any(|data| diff::is_binary(data));
         let lang = Lang::detect(&change.path);
         for (source, [old, new]) in &sides {
-            let mut file = DiffFile { path: change.path.clone(), source: *source, colors: [None, None], lines: body..body + 1, whole: Vec::new() };
+            let mut file = DiffFile { path: change.path.clone(), source: *source, colors: [None, None], lines: body..body + 1, whole: Vec::new(), recent: None };
             if !large && !binary {
                 file.colors = [old, new].map(|src| self.highlight.request(lang, src));
                 diff::lines(old, new, self.files.len(), &mut file.whole);
+                if let Some((base, data)) = self.repo.base_data(&change.path).filter(|_| *source == Source::Staged) {
+                    let mut lines = Vec::new();
+                    diff::lines(&data, new, self.files.len(), &mut lines);
+                    file.recent = Some(Recent { base, colors: self.highlight.request(lang, &data), lines });
+                }
             }
             self.files.push(file);
         }
@@ -628,12 +639,13 @@ impl App {
 
     fn overlay(&self, files: &[DiffFile], sides: &[(Source, [Vec<u8>; 2])], headers: bool) -> Vec<DiffLine> {
         let whole = |source| files.iter().find(|f| f.source == source).map_or(&[][..], |f| &f.whole);
+        let recent = files.iter().find_map(|f| f.recent.as_ref()).map_or(&[][..], |r| &r.lines);
         let index = sides.iter().map(|(source, sides)| &sides[usize::from(*source == Source::Staged)]).next().map_or(&[][..], |d| d);
         let short = index.iter().filter(|&&b| b == b'\n').count() < MAX_DIFF_LINES;
         let term = self.search.as_ref().map_or("", |s| &s.input.text);
         let found = |lines: &[DiffLine]| lines.iter().any(|l| l.kind == LineKind::Del && !crate::search::find(&l.text, term).is_empty());
         let picked = |start| self.picking.as_ref().is_some_and(|(path, at)| *at == start && *path == files[0].path);
-        diff::overlay(whole(Source::Staged), whole(Source::Unstaged), index, short && !headers, |lines, start| picked(start) || found(lines))
+        diff::overlay(whole(Source::Staged), recent, whole(Source::Unstaged), index, short && !headers, |lines, start| picked(start) || found(lines))
     }
 
     pub fn line_highlights(&self, line: &DiffLine) -> Option<&[(usize, usize, Style)]> {
@@ -1053,6 +1065,7 @@ impl App {
             KeyCode::Char('l') | KeyCode::Right | KeyCode::Enter => self.open(),
             KeyCode::Char(' ') => self.toggle_stage(false),
             KeyCode::Char('a') => self.toggle_stage(true),
+            KeyCode::Char('u') => self.unstage(),
             KeyCode::Char('r') if on_commit => self.start_reword(),
             KeyCode::Char('r') => {
                 self.rendered.clear();

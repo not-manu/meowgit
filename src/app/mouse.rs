@@ -3,6 +3,7 @@ use ratatui::layout::Position;
 
 use super::{App, Focus, PanelHit};
 use crate::popup::Popup;
+use crate::scrollbar::Grab;
 
 const JITTER: u16 = 2;
 
@@ -12,7 +13,7 @@ impl App {
         match event.kind {
             MouseEventKind::Down(MouseButton::Left) => self.click(at),
             MouseEventKind::Drag(MouseButton::Left) => self.drag(at),
-            MouseEventKind::Up(MouseButton::Left) => self.grab = None,
+            MouseEventKind::Up(MouseButton::Left) => (self.grab, self.bar) = (None, None),
             MouseEventKind::ScrollDown => self.wheel(at, 1),
             MouseEventKind::ScrollUp => self.wheel(at, -1),
             _ => {}
@@ -20,7 +21,7 @@ impl App {
     }
 
     fn click(&mut self, at: Position) {
-        self.grab = None;
+        (self.grab, self.bar) = (None, None);
         if let Some(&(_, code)) = self.hits.keys.iter().find(|(r, _)| r.contains(at)) {
             return self.key(KeyEvent::from(code));
         }
@@ -44,6 +45,11 @@ impl App {
         }
         if let Some((_, what)) = self.hits.spots.iter().find(|(r, _)| r.contains(at)) {
             return self.run(what.clone());
+        }
+        if let Some((view, bar)) = self.hits.panels.iter().find_map(|p| Some((p.view, Grab::new(at, p.list, p.top, p.len)?))) {
+            self.switch(view);
+            self.bar = Some((view, bar));
+            return self.slide(at);
         }
         if self.hits.diff.contains(at) {
             self.focus = Focus::Diff;
@@ -69,7 +75,17 @@ impl App {
         }
     }
 
+    fn slide(&mut self, at: Position) {
+        let Some((view, bar)) = self.bar else { return };
+        let Some(panel) = self.hits.panels.iter_mut().find(|p| p.view == view) else { return };
+        let Some(top) = bar.top(at, panel.top) else { return };
+        panel.top = top;
+        self.pin = true;
+        self.select(bar.keep(top, self.list_sel()));
+    }
+
     fn drag(&mut self, at: Position) {
+        self.slide(at);
         let Some((from, x)) = self.grab.filter(|_| self.on_lines()) else { return };
         let row = (at.y as usize).checked_sub(self.hits.diff.y as usize + 1);
         let line = row.map_or(self.scroll.saturating_sub(1), |row| self.scroll + row.min(self.page));

@@ -21,6 +21,7 @@ const LOCK_WAIT: Duration = Duration::from_millis(500);
 pub struct Patch {
     pub change: Change,
     pub staged: bool,
+    pub base: Option<Entry>,
     pub lines: Vec<DiffLine>,
     pub chosen: Range<usize>,
 }
@@ -32,7 +33,7 @@ pub enum IndexOp {
     Check,
 }
 
-type Entry = (gix::ObjectId, Mode);
+pub type Entry = (gix::ObjectId, Mode);
 type NewEntry<'a> = (&'a str, Option<(Stat, gix::ObjectId, Mode)>);
 
 #[derive(Clone)]
@@ -53,6 +54,12 @@ pub(super) enum Held {
     Head,
     Worktree,
     Entry(Option<(Vec<u8>, Mode)>),
+}
+
+pub(super) struct Base {
+    entry: Option<Entry>,
+    whole: bool,
+    seen: Option<gix::ObjectId>,
 }
 
 pub(super) struct Filters {
@@ -113,6 +120,49 @@ impl Repo {
         self.held.clear();
         self.filters.take();
         self.index = index;
+        for (path, base) in &mut self.bases {
+            base.seen = self.index.entry_by_path(key(path)).map(|e| e.id);
+        }
+    }
+
+    pub fn remember(&mut self, change: &Change) {
+        if self.bases.get(&change.path).is_none_or(|b| b.whole) {
+            let entry = change.staged.and_then(|_| self.index_entry(&change.path).ok()?);
+            self.bases.insert(change.path.clone(), Base { entry, whole: false, seen: None });
+        }
+    }
+
+    pub fn set_whole(&mut self, path: &str, whole: bool) {
+        if let Some(base) = self.bases.get_mut(path) {
+            base.whole = whole;
+        }
+    }
+
+    pub fn forget(&mut self, path: &str) {
+        self.bases.remove(path);
+    }
+
+    pub fn forget_stale(&mut self, changes: &[Change]) {
+        let staged = |path: &String| changes.binary_search_by(|c| c.path.cmp(path)).is_ok_and(|i| changes[i].staged.is_some());
+        self.bases.retain(|path, base| staged(path) && base.seen == self.index.entry_by_path(key(path)).map(|e| e.id));
+    }
+
+    pub fn base(&self, path: &str) -> Option<Entry> {
+        self.bases.get(path)?.entry
+    }
+
+    pub fn base_data(&self, path: &str) -> Option<(Entry, Vec<u8>)> {
+        let base = self.base(path)?;
+        match self.blob(Some(base.0)) {
+            Content::Data(data) => Some((base, data)),
+            _ => None,
+        }
+    }
+
+    pub fn rewind(&self, path: &str) -> Option<IndexEdit> {
+        let (base, data) = self.base_data(path)?;
+        let from = self.index_entry(path).ok()?;
+        (from != Some(base)).then(|| IndexEdit { path: path.into(), from, to: Some((data, base.1)), origin: Vec::new() })
     }
 
     pub fn index(&self) -> gix::worktree::Index {
@@ -316,6 +366,7 @@ impl Repo {
             bail!("{} has conflicts, resolve them first", name(path));
         }
         let (old, new) = self.both(&patch.change, patch.staged);
+        let old = patch.base.map_or(old, |base| self.stored(Some(base)));
         if old.mode.is_some() && new.mode.is_some() && is_link(old.mode) != is_link(new.mode) {
             bail!("{} changed its type, use the file list", name(path));
         }
@@ -481,7 +532,7 @@ mod tests {
         let mut lines = Vec::new();
         diff::lines(old.text(), new.text(), 0, &mut lines);
         let chosen = pick(&lines);
-        Patch { change: change.clone(), staged, lines, chosen }
+        Patch { change: change.clone(), staged, base: None, lines, chosen }
     }
 
     fn whole(lines: &[DiffLine]) -> Range<usize> {
@@ -516,6 +567,99 @@ mod tests {
         let found = f.repo.status(|_| ())?.into_iter().find(|c| c.path == path).unwrap_or_default();
         assert_eq!((now.staged, now.unstaged), (found.staged, found.unstaged), "{path}");
         Ok(())
+    }
+
+    fn send(f: &mut Fixture, op: IndexOp) {
+        f.repo.hold(&op);
+        f.repo.run(&op).unwrap();
+        f.repo.settle(f.repo.index());
+    }
+
+    fn stage_file(f: &mut Fixture, path: &str) {
+        let change = change(f, path);
+        if change.staged.is_some() {
+            f.repo.remember(&change);
+            f.repo.set_whole(path, true);
+        }
+        send(f, IndexOp::Stage(vec![path.into()]));
+    }
+
+    fn unstage_edits(f: &mut Fixture, path: &str) {
+        let edit = f.repo.rewind(path).unwrap();
+        send(f, IndexOp::Edit(edit));
+    }
+
+    #[test]
+    fn new_edits_of_an_added_file_go_in_and_out_alone() {
+        let mut f = Fixture::new("stage-edits");
+        f.commit(&[("other.txt", "x\n")]);
+        f.write("a.txt", TEN);
+        stage_file(&mut f, "a.txt");
+        assert!(f.repo.rewind("a.txt").is_none());
+        for new in [TEN.replace("5\n", "five\n"), TEN.replace("5\n", "five\n").replace("9\n", "")] {
+            let before = f.staged_text("a.txt");
+            f.write("a.txt", &new);
+            for _ in 0..3 {
+                stage_file(&mut f, "a.txt");
+                assert_eq!(f.staged_text("a.txt"), new);
+                unstage_edits(&mut f, "a.txt");
+                assert_eq!(f.staged_text("a.txt"), before);
+                let now = change(&mut f, "a.txt");
+                assert_eq!((now.staged, now.unstaged), (Some(Kind::Added), Some(Kind::Modified)));
+            }
+            stage_file(&mut f, "a.txt");
+        }
+    }
+
+    #[test]
+    fn a_remembered_version_is_dropped_when_the_index_moves_on() {
+        let mut f = Fixture::new("stage-edits-stale");
+        f.commit(&[("other.txt", "x\n")]);
+        let ready = |f: &mut Fixture| {
+            f.write("a.txt", TEN);
+            stage_file(f, "a.txt");
+            f.write("a.txt", "new\n");
+            stage_file(f, "a.txt");
+            let changes = f.repo.status(|_| ()).unwrap();
+            f.repo.forget_stale(&changes);
+            assert!(f.repo.rewind("a.txt").is_some());
+        };
+        ready(&mut f);
+        f.write("a.txt", "outside\n");
+        f.git(&["add", "a.txt"]);
+        let changes = f.repo.status(|_| ()).unwrap();
+        f.repo.forget_stale(&changes);
+        assert!(f.repo.rewind("a.txt").is_none());
+        ready(&mut f);
+        f.git(&["commit", "--quiet", "-m", "x"]);
+        let changes = f.repo.status(|_| ()).unwrap();
+        f.repo.forget_stale(&changes);
+        assert!(f.repo.rewind("a.txt").is_none());
+    }
+
+    #[test]
+    fn a_hunk_goes_back_to_the_version_staged_before() {
+        let mut f = Fixture::new("stage-edits-hunk");
+        f.commit(&[("other.txt", "x\n")]);
+        f.write("a.txt", TEN);
+        stage_file(&mut f, "a.txt");
+        let new = TEN.replace("2\n", "two\n").replace("8\n", "");
+        f.write("a.txt", &new);
+        stage_file(&mut f, "a.txt");
+        let change = change(&mut f, "a.txt");
+        let (base, data) = f.repo.base_data("a.txt").unwrap();
+        let mut lines = Vec::new();
+        diff::lines(&data, new.as_bytes(), 0, &mut lines);
+        let recent = diff::Recent { base, colors: None, lines: lines.clone() };
+        assert_eq!((recent.block_on(1), recent.block_on(3)), (None, None));
+        for (line, left) in [(2, TEN.replace("8\n", "")), (7, TEN.replace("2\n", "two\n"))] {
+            let patch = Patch { change: change.clone(), staged: true, base: Some(base), lines: lines.clone(), chosen: recent.block_on(line).unwrap() };
+            let edit = f.repo.index_edit(&patch).unwrap();
+            assert_eq!(edit.data(), left.as_bytes());
+        }
+        let patch = Patch { change: change.clone(), staged: true, base: Some(base), lines: lines.clone(), chosen: recent.block_on(2).unwrap() };
+        f.repo.discard_lines(&patch).unwrap();
+        assert_eq!((read(&f, "a.txt"), f.staged_text("a.txt")), (TEN.replace("8\n", ""), TEN.replace("8\n", "")));
     }
 
     fn read(f: &Fixture, path: &str) -> String {
@@ -1006,7 +1150,7 @@ mod tests {
                     continue;
                 }
                 let chosen = dice.pick(&lines);
-                let patch = Patch { change: change.clone(), staged, lines, chosen };
+                let patch = Patch { change: change.clone(), staged, base: None, lines, chosen };
                 let edit = f.repo.index_edit(&patch).unwrap();
                 f.repo.run(&IndexOp::Edit(edit)).unwrap();
                 let Some(text) = as_git_patch(&patch, &old, &new).filter(|_| patch.lines[patch.chosen.clone()].iter().any(|l| l.kind.is_change())) else {
@@ -1054,7 +1198,7 @@ mod tests {
                     continue;
                 }
                 let chosen = dice.pick(&lines);
-                let patch = Patch { change: change.clone(), staged, lines, chosen };
+                let patch = Patch { change: change.clone(), staged, base: None, lines, chosen };
                 let (index, file) = (f.dir.join(".git/before"), f.dir.join(&change.path));
                 std::fs::copy(f.repo.repo.index_path(), &index).unwrap();
                 let result = f.repo.discard_lines(&patch);

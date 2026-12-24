@@ -7,6 +7,7 @@ use ratatui::layout::{Position, Rect};
 
 use crate::config::{Config, HINTS, THEME};
 use crate::edit::{Edit, Event};
+use crate::scrollbar::Grab;
 use crate::themes::Theme;
 
 const SKIP: [&str; 3] = ["Library", "node_modules", "target"];
@@ -25,6 +26,7 @@ pub struct Picker {
     pub hints: bool,
     pub theme: Theme,
     pub done: Option<Option<PathBuf>>,
+    bar: Option<Grab>,
     rx: Option<Receiver<String>>,
 }
 
@@ -46,6 +48,7 @@ impl Picker {
             hints: config.on(&HINTS),
             theme: Theme::named(config.text(&THEME)),
             done: None,
+            bar: None,
             rx: Some(rx),
         }
     }
@@ -115,6 +118,8 @@ impl Picker {
                 if let Some(&(_, code)) = self.keys.iter().find(|(r, _)| r.contains(at)) {
                     return self.key(KeyEvent::from(code));
                 }
+                self.bar = Grab::new(at, self.list, self.top, self.shown().len());
+                self.slide(at);
                 if !self.list.contains(at) {
                     return;
                 }
@@ -125,10 +130,19 @@ impl Picker {
                     self.sel = row;
                 }
             }
+            MouseEventKind::Drag(MouseButton::Left) => self.slide(at),
+            MouseEventKind::Up(MouseButton::Left) => self.bar = None,
             MouseEventKind::ScrollDown => self.step(1),
             MouseEventKind::ScrollUp => self.step(-1),
             _ => {}
         }
+    }
+
+    fn slide(&mut self, at: Position) {
+        let Some(bar) = self.bar else { return };
+        let Some(top) = bar.top(at, self.top) else { return };
+        self.top = top;
+        self.sel = bar.keep(top, self.sel).min(self.shown().len().saturating_sub(1));
     }
 
     fn set_filter(&mut self, typing: bool) {

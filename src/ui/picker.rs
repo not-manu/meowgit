@@ -8,7 +8,7 @@ use unicode_width::UnicodeWidthStr;
 use super::bar::draw_bar;
 use super::cats::{VERSION, draw_cat, sad_cat, sleepy_cat};
 use super::input::prompt_spans;
-use super::{layout, millis, panel_title, spinner, window};
+use super::{draw_scrollbar, layout, millis, panel_title, spinner, window};
 use crate::picker::Picker;
 use crate::theme::*;
 
@@ -19,9 +19,6 @@ pub fn draw_picker(f: &mut Frame, picker: &mut Picker) {
     let (sel, len) = (picker.sel, shown.len());
     let mut title = vec![Span::raw(" ")];
     title.extend(panel_title("", "repos", Some(true)));
-    if len > 0 {
-        title.push(Span::styled(format!("  {} of {len}", sel + 1), Style::new().fg(TX3)));
-    }
     f.render_widget(Paragraph::new(Line::from(title)), Rect { height: 1, ..area });
     if picker.scanning() {
         let dots = Paragraph::new(Line::styled(spinner(), Style::new().fg(TX2))).alignment(Alignment::Right);
@@ -54,6 +51,7 @@ pub fn draw_picker(f: &mut Frame, picker: &mut Picker) {
             .collect(),
     };
     f.render_widget(Paragraph::new(lines), list);
+    draw_scrollbar(f, list, top, len);
     match shown.is_empty() && !picker.filter.text.is_empty() {
         true => draw_cat(f, sad_cat(millis()), &[" no matches"], right),
         false => draw_cat(f, sleepy_cat(millis()), &[" not a git repo", VERSION], right),

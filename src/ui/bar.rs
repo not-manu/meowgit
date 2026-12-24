@@ -126,8 +126,14 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
         None if app.on_hunks() => hunk_keys(app).to_vec(),
         None if app.on_lines() => [&[("v", "lines")], &DIFF_KEYS[..]].concat(),
         None if app.focus == Focus::Diff => DIFF_KEYS.to_vec(),
+        None if app.view == View::Status => file_keys(app),
         None => keys(app).to_vec(),
     }
+}
+
+fn file_keys(app: &App) -> Vec<(&'static str, &'static str)> {
+    let whole = app.has_edits().then_some(("u", "unstage"));
+    [("space", app.stage_label())].into_iter().chain(whole).chain(keys(app).iter().copied()).collect()
 }
 
 fn line_keys(app: &App) -> Vec<(&'static str, &'static str)> {
@@ -179,7 +185,6 @@ fn keys(app: &App) -> &'static [(&'static str, &'static str)] {
     match (app.view, app.log.open.is_some()) {
         (View::Log, false) if !app.histories.is_empty() => &[("enter", "files"), ("o", "checks on github"), ("tab", "panel"), ("0", "diff"), ("?", "commands"), ("q", "back")],
         (View::Status, _) => &[
-            ("space", "stage"),
             ("a", "all"),
             ("c", "commit"),
             ("d", "discard"),
