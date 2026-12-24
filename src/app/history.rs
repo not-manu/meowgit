@@ -2,16 +2,32 @@ use std::sync::Arc;
 use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
 use std::time::Duration;
 
-use super::{App, Focus, Log, View};
+use crossterm::event::KeyEvent;
+
+use super::{App, Focus, LOG_PAGE, Log, View};
+use crate::edit::{Edit, Event};
 use crate::git::{Change, Commit, Kind};
 use crate::history::{Row, Walk};
 use crate::tree::TreeView;
 
 const FIRST_ROW_WAIT: Duration = Duration::from_millis(12);
 const ROWS_AT_ONCE: usize = 5000;
+const FURTHEST_JUMP: usize = 20_000;
+
+pub struct Query {
+    pub input: Edit,
+    pub typing: bool,
+}
+
+impl Query {
+    fn new() -> Self {
+        Query { input: Edit::new(String::new(), false), typing: true }
+    }
+}
 
 pub struct History {
-    pub path: String,
+    path: String,
+    query: Option<Query>,
     old_path: Option<String>,
     start: Option<gix::ObjectId>,
     tip: gix::ObjectId,
@@ -41,6 +57,12 @@ impl App {
         let Some(tip) = start.or_else(|| self.repo.head()).filter(known) else {
             return self.error = Some("no history yet, not committed".into());
         };
+        self.push_history(path, old_path, start, tip, None);
+        self.walk_history();
+        self.load_diff();
+    }
+
+    fn push_history(&mut self, path: String, old_path: Option<String>, start: Option<gix::ObjectId>, tip: gix::ObjectId, query: Option<Query>) {
         let mut from = Place { view: self.view, focus: std::mem::replace(&mut self.focus, Focus::List), scroll: self.scroll, top: self.log_top() };
         if from.view == View::Status {
             while let Some(history) = self.histories.pop() {
@@ -50,19 +72,86 @@ impl App {
             history.walk = None;
         }
         let below = std::mem::replace(&mut self.log, Log { loaded: true, exhausted: true, ..Log::default() });
-        self.histories.push(History { path, old_path, start, tip, paths: Vec::new(), walk: None, done: false, rewalk: None, below, from });
+        self.histories.push(History { path, query, old_path, start, tip, paths: Vec::new(), walk: None, done: false, rewalk: None, below, from });
         self.view = View::Log;
         self.rendered.clear();
-        self.walk_history();
+    }
+
+    pub(super) fn search_commits(&mut self) {
+        if let Some(query) = self.histories.last_mut().and_then(|h| h.query.as_mut()) {
+            *query = Query::new();
+            self.focus = Focus::List;
+            return self.run_query();
+        }
+        let (path, old_path, start, tip) = match self.histories.last() {
+            Some(h) => (h.path.clone(), h.old_path.clone(), h.start, Some(h.tip)),
+            None => (String::new(), None, None, self.repo.head()),
+        };
+        let Some(tip) = tip else { return };
+        self.push_history(path, old_path, start, tip, Some(Query::new()));
+        self.run_query();
+    }
+
+    fn run_query(&mut self) {
+        let term = self.query_term().to_string();
+        let paths = self.histories.iter().rev().nth(1).map(|h| h.paths.clone());
+        let Some(history) = self.histories.last_mut() else { return };
+        (history.walk, history.rewalk, history.done) = (None, None, term.is_empty());
+        if term.is_empty() {
+            (self.log.commits, self.log.sel) = (history.below.commits.clone(), history.below.sel);
+            history.paths = paths.unwrap_or_else(|| vec!["".into(); self.log.commits.len()]);
+        } else {
+            (self.log.commits, self.log.sel) = (Vec::new(), 0);
+            history.paths.clear();
+            self.walk_history();
+        }
         self.load_diff();
+    }
+
+    pub(super) fn query_key(&mut self, key: KeyEvent) {
+        let Some(query) = self.histories.last_mut().and_then(|h| h.query.as_mut()) else { return };
+        match query.input.key(key) {
+            Event::Stay => {}
+            Event::Changed => self.run_query(),
+            Event::Submit if !query.input.text.is_empty() => query.typing = false,
+            Event::Submit | Event::Cancel => self.close_history(),
+        }
+    }
+
+    pub fn query(&self) -> Option<&Query> {
+        self.histories.last()?.query.as_ref()
+    }
+
+    pub fn query_term(&self) -> &str {
+        self.query().map_or("", |q| &q.input.text)
+    }
+
+    pub fn history_path(&self) -> Option<&str> {
+        self.histories.last().filter(|h| h.query.is_none() || !h.path.is_empty()).map(|h| h.path.as_str())
+    }
+
+    fn show_commit(&mut self, id: gix::ObjectId) -> bool {
+        let place = |app: &App| app.log.commits.iter().position(|c| c.id == id);
+        while place(self).is_none() && self.histories.is_empty() && !self.log.exhausted && self.log.commits.len() < FURTHEST_JUMP {
+            self.load_commits(self.log.commits.len().max(LOG_PAGE));
+        }
+        let Some(i) = place(self).filter(|i| *i != self.log.sel) else { return false };
+        self.log.sel = i;
+        true
     }
 
     pub(super) fn close_history(&mut self) {
         let Some(history) = self.histories.pop() else { return };
+        let picked = history.query.filter(|q| !q.typing).and_then(|_| self.log.selected().map(|c| c.id));
         self.log = history.below;
         let Place { view, focus, scroll, top } = history.from;
         (self.view, self.focus) = (view, focus);
         self.rendered.clear();
+        if picked.is_some_and(|id| self.show_commit(id)) {
+            self.focus = Focus::List;
+            self.load_diff();
+            return self.catch_up_history();
+        }
         self.load_diff();
         if let (Some(at), Some(panel)) = (top, self.hits.panels.iter_mut().find(|p| p.view == View::Log)) {
             (panel.top, panel.sel) = at;
@@ -87,7 +176,11 @@ impl App {
     fn walk_history(&mut self) {
         let Some(history) = self.histories.last_mut() else { return };
         let old_path = history.old_path.as_ref().filter(|_| !self.repo.has_path(history.tip, &history.path));
-        let walk = self.repo.history(history.tip, old_path.unwrap_or(&history.path));
+        let term = history.query.as_ref().map_or("", |q| &q.input.text);
+        let walk = match history.query.is_some() && history.path.is_empty() {
+            true => self.repo.find_commits(history.tip, term),
+            false => self.repo.history(history.tip, old_path.unwrap_or(&history.path), term),
+        };
         history.done = false;
         if self.log.commits.is_empty() {
             match walk.rows.recv_timeout(FIRST_ROW_WAIT) {

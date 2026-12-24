@@ -6,11 +6,9 @@ it in `~/.dotfiles/config`.
 
 ## Rules
 
-- **No icons, no nerd-font glyphs.** Plain ASCII for meaning: `+ - > ~ = ^ v @ ->`.
+- **Icons are fine where they help.** Nerd Font ones follow the `icons` setting
+  (`src/icons.rs`), and with it off everything has to work without them.
   The current branch has a blue `●` before its name.
-  Two exceptions: the scrollbar (below), and the `icons` setting, which puts Nerd Font
-  icons on file rows, folder rows and file headings (`src/icons.rs`). Nothing else may
-  use them, and with the setting off everything has to work without them.
 - **No frame lines.** No rounded or box borders around panels. Separate areas with
   spacing and background blocks, not lines. Lazygit runs with `border: hidden`; tmux
   pane separators are blank spaces.
@@ -192,6 +190,21 @@ deleted has none, and neither do commits, where a big one would just be a solid 
 - Spinner: `| / - \` at 80ms.
 - Background work (fetch, push) shows as a short lowercase status in `#878580`, never
   a modal.
+
+## Search
+
+`/` searches the panel that has focus, and each search stays on until its own `esc`:
+
+- files: the tree keeps the files whose changes contain the term
+- commits, or a file's history: the list keeps the commits whose message, author or hash match
+- the diff, or a commit's: nothing is hidden, `n` / `N` go through the matches
+- all lowercase ignores case, a capital makes it exact
+- the term sits in cyan next to the panel's title, and the prompt with its count (`3 of 51`)
+  replaces the start of the hints
+- matches are black on yellow, the one `n` / `N` landed on is black on orange with an orange
+  line number
+- with both a files and a diff search on, the diff marks the one whose panel has focus, and
+  the diff's term turns `#878580` while it's the files'
 
 ## Going back
 

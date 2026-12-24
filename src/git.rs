@@ -81,6 +81,7 @@ pub struct Shortstat {
     pub dels: u32,
 }
 
+#[derive(Clone)]
 pub struct Commit {
     pub id: gix::ObjectId,
     pub short: String,
@@ -492,7 +493,6 @@ echo $? > \"$1/exit.tmp\" && mv \"$1/exit.tmp\" \"$1/exit\"
     }
 
     pub fn log(&self, branch: Option<&str>, skip: usize, limit: usize) -> Result<(Vec<Commit>, SyncSets)> {
-        use gix::revision::walk::Sorting;
         let (current, head) = match branch {
             Some(name) => {
                 let reference = self.repo.find_reference(format!("refs/heads/{name}").as_str())?;
@@ -503,7 +503,7 @@ echo $? > \"$1/exit.tmp\" && mv \"$1/exit.tmp\" \"$1/exit\"
                 Err(_) => return Ok(Default::default()),
             },
         };
-        let walk = self.repo.rev_walk([head]).sorting(Sorting::ByCommitTime(Default::default())).all()?;
+        let walk = self.newest_first(head)?;
         let upstream = current.as_ref().and_then(|name| self.upstream_id(name.as_ref()));
         let mains: Vec<gix::ObjectId> = ["refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master"]
             .into_iter()
@@ -513,10 +513,16 @@ echo $? > \"$1/exit.tmp\" && mv \"$1/exit.tmp\" \"$1/exit\"
         let sync = SyncSets { unmerged: (!mains.is_empty()).then(|| self.only_in(head, &mains)), unpushed: upstream.map(|u| self.only_in(head, &[u])) };
         let mut out = Vec::new();
         for info in walk.skip(skip).take(limit) {
-            let commit = self.describe(info?.id)?;
+            let commit = self.describe(info?)?;
             out.push(Commit { sync: sync.of(&commit.id), ..commit });
         }
         Ok((out, sync))
+    }
+
+    pub fn newest_first(&self, start: gix::ObjectId) -> Result<impl Iterator<Item = Result<gix::ObjectId>> + '_> {
+        use gix::revision::walk::Sorting;
+        let walk = self.repo.rev_walk([start]).sorting(Sorting::ByCommitTime(Default::default())).all()?;
+        Ok(walk.map(|info| Ok(info?.id)))
     }
 
     pub fn describe(&self, id: gix::ObjectId) -> Result<Commit> {

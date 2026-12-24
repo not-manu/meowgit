@@ -80,7 +80,7 @@ fn draw_panel(f: &mut Frame, app: &App, view: View, area: Rect, hits: &mut Hits)
         View::Branches => ("2", "branches", app.branch_sel, app.branches.len()),
         View::Log => match &app.log.open {
             Some(tree) => ("3", "commit files", tree.sel, tree.rows.len()),
-            None => ("3", if app.histories.is_empty() { "commits" } else { "history" }, app.log.sel, app.log.commits.len()),
+            None => ("3", if app.history_path().is_none() { "commits" } else { "history" }, app.log.sel, app.log.commits.len()),
         },
         View::Github => ("4", "github actions", app.github.sel(), app.github.len()),
     };
@@ -92,10 +92,16 @@ fn draw_panel(f: &mut Frame, app: &App, view: View, area: Rect, hits: &mut Hits)
     let mut title = vec![Span::raw("  ")];
     title.extend(panel_title(n, name, focus));
     let loading = app.loading(view);
-    if let Some(history) = app.histories.last().filter(|_| view == View::Log && app.log.open.is_none()) {
+    if view == View::Log && app.log.open.is_none() {
+        let query = Some(app.query_term()).filter(|term| !term.is_empty()).map(|term| search_label(term, " "));
         let room = (area.width as usize).saturating_sub(spans_width(&title) + 7);
-        title.push(Span::styled(short_path(&history.path, room), Style::new().fg(TX2)));
+        if let Some(path) = app.history_path() {
+            title.push(Span::styled(short_path(path, room.saturating_sub(query.as_ref().map_or(0, Span::width))), Style::new().fg(TX2)));
+        }
+        title.extend(query);
     }
+    let grep = app.search.as_ref().map(|s| s.input.text.as_str()).filter(|term| view == View::Status && !term.is_empty());
+    title.extend(grep.map(|term| search_label(term, " ")));
     let review = Some(app.review()).filter(|r| view == View::Status && r.total > 0);
     if let Some(problem) = github::problem(&app.github).filter(|_| view == View::Github && len > 0) {
         let room = (area.width as usize).saturating_sub(if loading { 7 } else { 1 });
@@ -144,6 +150,10 @@ fn draw_main(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
         View::Github => ("github", Line::styled(github::title(app, area.width.saturating_sub(7) as usize), Style::new().fg(TX2))),
         _ => ("diff", diff::title(app)),
     };
+    let title = match app.within_term() {
+        Some((term, on)) => title.clone() + search_label(term, if title.width() == 0 { "" } else { "  " }).patch_style(if on { Style::new() } else { Style::new().fg(TX2) }),
+        None => title,
+    };
     f.render_widget(Paragraph::new(title), Rect { height: 1, ..area });
     let [num, name] = panel_title("0", name, (app.focus == Focus::Diff).then_some(true));
     let badge = Line::from(vec![num, Span::styled(name.content.trim_end().to_string(), name.style)]);
@@ -164,6 +174,10 @@ fn review_bar(&Review { staged, partly, total }: &Review) -> Line<'static> {
     let yellow = if partly == 0 { 0 } else { cells(staged + partly).max(green + 1) - green };
     let part = |n: usize, fg| Span::styled("━".repeat(n), Style::new().fg(fg));
     Line::from(vec![part(green, GREEN), part(yellow, YELLOW), part(CELLS - green - yellow, UI_2)])
+}
+
+fn search_label(term: &str, gap: &str) -> Span<'static> {
+    Span::styled(format!("{gap}/{term}"), Style::new().fg(CYAN))
 }
 
 fn panel_title(n: &str, name: &str, focus: Option<bool>) -> [Span<'static>; 2] {

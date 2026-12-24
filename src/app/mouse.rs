@@ -43,6 +43,12 @@ impl App {
         if self.search.as_ref().is_some_and(|s| s.typing) {
             self.search_key(KeyEvent::from(KeyCode::Enter));
         }
+        if self.within.as_ref().is_some_and(|w| w.typing) {
+            self.within_key(KeyEvent::from(KeyCode::Enter));
+        }
+        if self.view == View::Log && self.query().is_some_and(|q| q.typing) {
+            self.query_key(KeyEvent::from(KeyCode::Enter));
+        }
         if let Some((_, what)) = self.hits.spots.iter().find(|(r, _)| r.contains(at)) {
             return self.run(what.clone());
         }

@@ -4,7 +4,9 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use crate::edit::Edit;
 use crate::diff::{self, DiffLine, LineKind};
-use crate::git::{Change, Content, Repo};
+use crate::git::{Change, Commit, Content, Repo};
+
+const SHORTEST_HASH: usize = 4;
 
 pub struct Search {
     pub input: Edit,
@@ -80,6 +82,11 @@ fn diff_hits(old: &[u8], new: &[u8], term: &str, lines: &mut Vec<DiffLine>) -> b
     lines.clear();
     diff::lines(old, new, 0, lines);
     lines.iter().any(|l| matches!(l.kind, LineKind::Add | LineKind::Del) && !find(&l.text, term).is_empty())
+}
+
+pub fn in_commit(commit: &Commit, term: &str) -> bool {
+    let hash = || term.len() >= SHORTEST_HASH && commit.id.to_string().starts_with(&term.to_ascii_lowercase());
+    term.is_empty() || [&commit.message, &commit.author, &commit.email].iter().any(|text| !find(text, term).is_empty()) || hash()
 }
 
 pub fn find(text: &str, term: &str) -> Vec<Range<usize>> {

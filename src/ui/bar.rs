@@ -61,6 +61,30 @@ fn search_spans(app: &App) -> (Vec<Span<'static>>, Option<u16>) {
         spans.push(Span::styled(format!("{count}  "), Style::new().fg(TX2)));
         return (spans, cursor);
     }
+    if let Some(within) = app.searching_diff() {
+        let (mut spans, cursor) = prompt_spans(&within.input, within.typing);
+        let count = match (app.matches.place(), app.matches.hits.len()) {
+            _ if within.input.text.is_empty() => String::new(),
+            (_, 0) => "  no matches".into(),
+            (Some(i), n) => format!("  {} of {n}", i + 1),
+            (None, 1) => "  1 match".into(),
+            (None, n) => format!("  {n} matches"),
+        };
+        spans.push(Span::styled(format!("{count}  "), Style::new().fg(TX2)));
+        return (spans, cursor);
+    }
+    if let Some(query) = app.query().filter(|_| app.on_results()) {
+        let (mut spans, cursor) = prompt_spans(&query.input, query.typing);
+        let count = match app.log.commits.len() {
+            _ if query.input.text.is_empty() => String::new(),
+            0 if app.walking() => format!("  {}", spinner()),
+            0 => "  no matches".into(),
+            1 => "  1 commit".into(),
+            n => format!("  {n} commits"),
+        };
+        spans.push(Span::styled(format!("{count}  "), Style::new().fg(TX2)));
+        return (spans, cursor);
+    }
     let Some(s) = shown_search(app) else { return (Vec::new(), None) };
     let (mut spans, cursor) = prompt_spans(&s.input, s.typing);
     let status = match (s.pending(), &s.hits) {
@@ -120,12 +144,16 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
         _ if !app.config.on(&HINTS) => Vec::new(),
         _ if app.view == View::Github => github_keys(app),
         Some(s) if s.typing => vec![("enter", "keep"), ("esc", "cancel")],
+        _ if app.searching_diff().is_some_and(|w| w.typing) => vec![("enter", "keep"), ("esc", "cancel")],
+        _ if app.on_results() && app.query().is_some_and(|q| q.typing) => vec![("enter", "keep"), ("esc", "cancel")],
         _ if app.selecting() => line_keys(app),
+        _ if app.searching_diff().is_some() => [&[("n/N", "next match"), ("esc", "clear")][..], if app.on_hunks() { hunk_keys(app) } else { &LINE_KEYS }].concat(),
         Some(_) if app.on_hunks() => [&[("n/N", "next match")], hunk_keys(app)].concat(),
         Some(_) => vec![("n/N", "next match"), ("/", "new search"), ("esc", "clear")],
         None if app.on_hunks() => hunk_keys(app).to_vec(),
-        None if app.on_lines() => [&[("v", "lines")], &DIFF_KEYS[..]].concat(),
+        None if app.on_lines() => LINE_KEYS.to_vec(),
         None if app.focus == Focus::Diff => DIFF_KEYS.to_vec(),
+        None if app.on_results() => vec![("enter", "files"), ("n/N", "next match"), ("/", "new search"), ("esc", "show in all commits"), ("0", "diff"), ("?", "commands")],
         None if app.view == View::Status => file_keys(app),
         None => keys(app).to_vec(),
     }
@@ -147,8 +175,8 @@ fn line_keys(app: &App) -> Vec<(&'static str, &'static str)> {
 
 fn hunk_keys(app: &App) -> &'static [(&'static str, &'static str)] {
     match app.on_staged() {
-        true => &[("space", "unstage hunk"), ("d/u", "next/previous"), ("v", "lines"), ("x", "discard"), ("j/k", "scroll"), ("ctrl-d/u", "page"), ("?", "commands"), ("q", "back")],
-        false => &[("space", "stage hunk"), ("d/u", "next/previous"), ("v", "lines"), ("x", "discard"), ("j/k", "scroll"), ("ctrl-d/u", "page"), ("?", "commands"), ("q", "back")],
+        true => &[("space", "unstage hunk"), ("d/u", "next/previous"), ("v", "lines"), ("x", "discard"), ("/", "search"), ("j/k", "scroll"), ("ctrl-d/u", "page"), ("?", "commands"), ("q", "back")],
+        false => &[("space", "stage hunk"), ("d/u", "next/previous"), ("v", "lines"), ("x", "discard"), ("/", "search"), ("j/k", "scroll"), ("ctrl-d/u", "page"), ("?", "commands"), ("q", "back")],
     }
 }
 
@@ -179,11 +207,12 @@ fn github_keys(app: &App) -> Vec<(&'static str, &'static str)> {
     keys
 }
 
+const LINE_KEYS: [(&str, &str); 6] = [("v", "lines"), ("/", "search"), ("j/k", "scroll"), ("ctrl-d/u", "page"), ("?", "commands"), ("q", "back")];
 const DIFF_KEYS: [(&str, &str); 4] = [("j/k", "scroll"), ("ctrl-d/u", "page"), ("?", "commands"), ("q", "back")];
 
 fn keys(app: &App) -> &'static [(&'static str, &'static str)] {
     match (app.view, app.log.open.is_some()) {
-        (View::Log, false) if !app.histories.is_empty() => &[("enter", "files"), ("o", "checks on github"), ("tab", "panel"), ("0", "diff"), ("?", "commands"), ("q", "back")],
+        (View::Log, false) if !app.histories.is_empty() => &[("enter", "files"), ("/", "search"), ("o", "checks on github"), ("tab", "panel"), ("0", "diff"), ("?", "commands"), ("q", "back")],
         (View::Status, _) => &[
             ("a", "all"),
             ("c", "commit"),
@@ -198,7 +227,7 @@ fn keys(app: &App) -> &'static [(&'static str, &'static str)] {
             ("q", "quit"),
         ],
         (View::Branches, _) => &[("space", "checkout"), ("p", "pull"), ("P", "push"), ("tab", "panel"), ("0", "diff"), ("?", "commands"), ("q", "quit")],
-        (View::Log, false) => &[("enter", "files"), ("r", "reword"), ("d", "drop"),("o", "checks on github"), ("p", "pull"), ("P", "push"), ("tab", "panel"), ("0", "diff"), ("?", "commands"), ("q", "quit")],
+        (View::Log, false) => &[("enter", "files"), ("/", "search"), ("r", "reword"), ("d", "drop"), ("o", "checks on github"), ("p", "pull"), ("P", "push"), ("tab", "panel"), ("0", "diff"), ("?", "commands"), ("q", "quit")],
         (View::Log, true) if !app.histories.is_empty() => &[("H", "history"), ("tab", "panel"), ("0", "diff"), ("?", "commands"), ("q", "back")],
         (View::Log, true) => &[("H", "history"), ("tab", "panel"), ("0", "diff"), ("?", "commands"), ("q", "commits")],
         (View::Github, _) => &[],

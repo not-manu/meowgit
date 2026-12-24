@@ -5,6 +5,7 @@ mod hunks;
 mod mouse;
 mod popups;
 mod stage;
+mod within;
 
 use std::time::{Duration, Instant};
 
@@ -30,6 +31,7 @@ use crate::tree::{Nav, TreeView};
 use self::history::History;
 use self::hunks::{Cursor, Flash, Kept, Shown, Spot};
 use self::stage::Queue;
+use self::within::{Matches, Within};
 pub use self::stage::Review;
 
 const MAX_DIFF_LINES: usize = 5000;
@@ -108,6 +110,8 @@ pub struct App {
     pub histories: Vec<History>,
     sync: SyncSets,
     pub search: Option<Search>,
+    pub within: Option<Within>,
+    pub matches: Matches,
     all_changes: Vec<Change>,
     pub github: Github,
     pub config: Config,
@@ -173,6 +177,8 @@ impl App {
             histories: Vec::new(),
             sync: SyncSets::default(),
             search: None,
+            within: None,
+            matches: Matches::default(),
             all_changes: Vec::new(),
             tags: Default::default(),
             focus: Focus::List,
@@ -317,6 +323,10 @@ impl App {
         self.view == View::Log && self.log.open.is_none() && self.histories.is_empty() && self.focus == Focus::List
     }
 
+    pub fn on_results(&self) -> bool {
+        self.view == View::Log && self.log.open.is_none() && self.query().is_some()
+    }
+
     pub fn views(&self) -> Vec<View> {
         View::ALL.into_iter().filter(|v| *v != View::Github || self.github.slug.is_some()).collect()
     }
@@ -336,6 +346,7 @@ impl App {
         self.close_log();
         if self.view != view {
             self.view = view;
+            self.within = None;
             self.load_diff();
         }
     }
@@ -399,6 +410,7 @@ impl App {
             }
             _ => self.flush(),
         }
+        self.sync_matches();
     }
 
     fn rendered_commit(&self) -> Option<&Rendered> {
@@ -408,6 +420,11 @@ impl App {
     }
 
     fn reload_diff(&mut self, sketch: bool) {
+        self.rebuild_diff(sketch);
+        self.count_matches();
+    }
+
+    fn rebuild_diff(&mut self, sketch: bool) {
         let row = self.status.selected().filter(|_| self.view == View::Status).map(|r| r.path.clone());
         self.picking = self.picking_in();
         let mut before = Shown {
@@ -858,23 +875,6 @@ impl App {
         self.apply_status();
     }
 
-    fn next_match(&mut self, forward: bool) {
-        let Some(term) = self.search.as_ref().map(|s| s.input.text.clone()) else { return };
-        self.stop_lines();
-        self.flush();
-        let hit = |l: &DiffLine| l.is_source() && !crate::search::find(&l.text, &term).is_empty();
-        let at = if self.view == View::Status { self.cursor.at } else { self.scroll + 3 };
-        let found = if forward {
-            self.diff.iter().enumerate().skip(at + 1).find(|(_, l)| hit(l)).or_else(|| self.diff.iter().enumerate().find(|(_, l)| hit(l)))
-        } else {
-            self.diff[..at.min(self.diff.len())].iter().enumerate().rev().find(|(_, l)| hit(l)).or_else(|| self.diff.iter().enumerate().rev().find(|(_, l)| hit(l)))
-        };
-        if let Some((i, _)) = found {
-            self.scroll = i.saturating_sub(3);
-            self.cursor = Cursor { at: i, from: None };
-        }
-    }
-
     pub fn loading(&self, view: View) -> bool {
         match view {
             View::Status => self.index_busy() || self.search_pending(),
@@ -937,6 +937,9 @@ impl App {
     }
 
     pub fn grep_empty(&self) -> bool {
+        if self.on_results() {
+            return self.log.commits.is_empty() && !self.walking();
+        }
         self.view == View::Status
             && self.status.rows.is_empty()
             && self.search.as_ref().is_some_and(|s| !s.input.text.is_empty() && !s.pending() && s.hits.is_some())
@@ -1009,6 +1012,12 @@ impl App {
         if self.finding() {
             return self.find_key(key);
         }
+        if self.within.as_ref().is_some_and(|w| w.typing) {
+            return self.within_key(key);
+        }
+        if self.view == View::Log && self.query().is_some_and(|q| q.typing) {
+            return self.query_key(key);
+        }
         let key = if key.code == KeyCode::Char('q') && !ctrl && self.inside() { KeyEvent::from(KeyCode::Esc) } else { key };
         let on_commit = self.on_commit();
         match key.code {
@@ -1042,20 +1051,24 @@ impl App {
             KeyCode::Char('H') => self.open_history(),
             KeyCode::Tab => self.cycle(true),
             KeyCode::BackTab => self.cycle(false),
+            KeyCode::Esc if self.searching_diff().is_some() => self.within = None,
             KeyCode::Char('h') | KeyCode::Left | KeyCode::Esc if self.focus == Focus::Diff => {
                 self.stop_lines();
                 self.focus = Focus::List;
             }
+            KeyCode::Char('/') if self.on_lines() => self.search_diff(),
             KeyCode::Char('/') if self.view == View::Status => {
                 self.search = Some(Search::new());
                 self.apply_status();
             }
-            KeyCode::Char('n') if self.search.is_some() => self.next_match(true),
-            KeyCode::Char('N') if self.search.is_some() => self.next_match(false),
+            KeyCode::Char('/') if self.view == View::Log && self.log.open.is_none() => self.search_commits(),
+            KeyCode::Char(n @ ('n' | 'N')) if self.on_results() && self.searching_diff().is_none() => self.select(self.log.sel.saturating_add_signed(if n == 'n' { 1 } else { -1 })),
+            KeyCode::Char(n @ ('n' | 'N')) if self.within.is_some() || self.search.is_some() => self.next_match(n == 'n'),
             KeyCode::Esc if self.view == View::Status && self.search.is_some() => {
                 self.stop_search();
                 self.apply_status();
             }
+            KeyCode::Esc if self.within.is_some() && !self.inside() => self.within = None,
             KeyCode::Esc => self.close(),
             KeyCode::Char('h') | KeyCode::Left => self.back(),
             KeyCode::Char('l') | KeyCode::Right | KeyCode::Enter => self.open(),

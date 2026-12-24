@@ -258,6 +258,7 @@ fn terminal() -> Theme {
     fills.extend(roles.map(|(role, color)| block(role, color)));
     fills.extend([block(UI, Color::Reset), block(UI_2, Color::Reset), block(TAG_BG, Color::Magenta)]);
     fills.extend([block(BUTTON, Color::Blue), block(BUTTON_DANGER, Color::Red), block(ADD_WORD_BG, Color::Green), block(DEL_WORD_BG, Color::Red)]);
+    fills.push(block(ORANGE, Color::LightMagenta));
     fills.push((UI_FAINT, Look { style: Modifier::BOLD, ..plain(Color::Reset) }));
     fills.extend([(ADD_BG, Color::Green), (DEL_BG, Color::Red)].map(|(role, color)| (role, Look { text: Some(color), ..plain(Color::Reset) })));
     let code = Code {
@@ -443,8 +444,8 @@ mod tests {
                 check(&format!("extension colour {color} on column"), color, false, BLACK, 3.0);
                 check(&format!("extension colour {color} on selected row"), color, false, UI, 3.0);
             }
-            for (what, fg, bg) in [("button", PAPER, BUTTON), ("danger button", PAPER, BUTTON_DANGER), ("tag", TAG, TAG_BG), ("search match", BLACK, YELLOW), ("cursor", BLACK, TX)] {
-                check(what, fg, false, bg, if what == "search match" { 3.0 } else { 4.5 });
+            for (what, fg, bg) in [("button", PAPER, BUTTON), ("danger button", PAPER, BUTTON_DANGER), ("tag", TAG, TAG_BG), ("search match", BLACK, YELLOW), ("current match", BLACK, ORANGE), ("cursor", BLACK, TX)] {
+                check(what, fg, false, bg, if what.ends_with("match") { 3.0 } else { 4.5 });
             }
         }
         assert!(problems.is_empty(), "{}", problems.join("\n"));

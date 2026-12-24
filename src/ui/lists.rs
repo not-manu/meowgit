@@ -154,7 +154,7 @@ pub(super) fn track_text(track: Option<(usize, usize)>) -> String {
 pub(super) fn draw_commits(f: &mut Frame, app: &App, cursor: Color, area: Rect, top: usize) {
     let commits = &app.log.commits;
     if commits.is_empty() {
-        f.render_widget(Paragraph::new(Line::styled(if app.walking() { "" } else { "  no commits" }, Style::new().fg(TX2))), area);
+        f.render_widget(Paragraph::new(Line::styled(if app.walking() { "" } else if app.query().is_some() { "  no matches" } else { "  no commits" }, Style::new().fg(TX2))), area);
         return;
     }
     let height = area.height as usize;
@@ -166,14 +166,14 @@ pub(super) fn draw_commits(f: &mut Frame, app: &App, cursor: Color, area: Rect, 
         .enumerate()
         .map(|(i, c)| {
             let dot = &dots[(c.parents.len() > 1) as usize];
-            let line = commit_line(app, c, app.log.graph.rows.get(top + i).or(Some(dot)), width);
+            let line = commit_line(app, c, app.log.graph.rows.get(top + i).or(Some(dot)), width, app.query_term());
             if top + i == app.log.sel { line.style(Style::new().bg(cursor)) } else { line }
         })
         .collect();
     f.render_widget(Paragraph::new(lines), area);
 }
 
-pub(super) fn commit_line<'a>(app: &'a App, c: &'a Commit, graph: Option<&'a Vec<(char, usize)>>, width: usize) -> Line<'a> {
+pub(super) fn commit_line<'a>(app: &'a App, c: &'a Commit, graph: Option<&'a Vec<(char, usize)>>, width: usize, term: &str) -> Line<'a> {
     let time = ago(c.time);
     let graph = graph.map_or(&[][..], |r| r.as_slice());
     let (ci, tags) = (ci_spans(app, &c.id), tag_spans(app, &c.id));
@@ -191,12 +191,25 @@ pub(super) fn commit_line<'a>(app: &'a App, c: &'a Commit, graph: Option<&'a Vec
     spans.extend(graph.iter().map(|&(ch, lane)| Span::styled(ch.to_string(), Style::new().fg(theme::lane_color(lane)))));
     spans.push(Span::raw(" "));
     spans.extend(tags);
-    spans.extend([
-        Span::styled(subject, Style::new().fg(TX)),
-        Span::raw(" ".repeat(pad + 1)),
-        Span::styled(time, Style::new().fg(TX2)),
-    ]);
+    spans.extend(found_spans(&subject, term, Style::new().fg(TX), None));
+    spans.extend([Span::raw(" ".repeat(pad + 1)), Span::styled(time, Style::new().fg(TX2))]);
     Line::from(spans)
+}
+
+pub(super) fn found_style(style: Style, start: usize, current: Option<usize>) -> Style {
+    style.fg(BLACK).bg(if current == Some(start) { ORANGE } else { YELLOW })
+}
+
+pub(super) fn found_spans(text: &str, term: &str, style: Style, current: Option<usize>) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    let mut at = 0;
+    for found in crate::search::find(text, term) {
+        spans.push(Span::styled(text[at..found.start].to_string(), style));
+        spans.push(Span::styled(text[found.clone()].to_string(), found_style(style, found.start, current)));
+        at = found.end;
+    }
+    spans.push(Span::styled(text[at..].to_string(), style));
+    spans
 }
 
 pub(super) fn sync_color(sync: Sync) -> Color {

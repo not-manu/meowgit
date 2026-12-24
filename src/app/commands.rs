@@ -133,7 +133,6 @@ impl App {
                 add("u", "previous hunk", KeyCode::Char('u'));
                 add("c", "commit staged changes", KeyCode::Char('c'));
                 add("a", "stage or unstage all", KeyCode::Char('a'));
-                add("/", "grep changes", KeyCode::Char('/'));
             }
             View::Status => {
                 add("c", "commit staged changes", KeyCode::Char('c'));
@@ -148,23 +147,28 @@ impl App {
                 add("enter", "show files", KeyCode::Enter);
                 add("r", "reword commit", KeyCode::Char('r'));
                 add("d", "drop commit", KeyCode::Char('d'));
+                add("/", "search commits", KeyCode::Char('/'));
                 add("o", "open checks on github", KeyCode::Char('o'));
             }
             View::Log if self.log.open.is_none() && !self.histories.is_empty() => {
                 add("enter", "show files", KeyCode::Enter);
+                add("/", "search commits", KeyCode::Char('/'));
                 add("o", "open checks on github", KeyCode::Char('o'));
-                add("esc", "leave file history", KeyCode::Esc);
+                add("esc", if self.query().is_some() { "clear search" } else { "leave file history" }, KeyCode::Esc);
             }
-            View::Log => add("esc", if self.histories.is_empty() { "back to commits" } else { "back to file history" }, KeyCode::Esc),
+            View::Log => add("esc", if self.history_path().is_none() { "back to commits" } else { "back to file history" }, KeyCode::Esc),
             View::Github => {}
         }
         if self.tree().is_some_and(|t| t.selected().is_some()) {
             add("H", "file history", KeyCode::Char('H'));
         }
-        if self.search.is_some() {
+        if self.on_lines() {
+            add("/", "search the diff", KeyCode::Char('/'));
+        }
+        if self.search.is_some() || self.within.is_some() || self.on_results() {
             add("n", "next match", KeyCode::Char('n'));
             add("N", "previous match", KeyCode::Char('N'));
-            if self.view == View::Status {
+            if self.searching_diff().is_some() || (self.view == View::Status && self.search.is_some()) {
                 add("esc", "clear search", KeyCode::Esc);
             }
         }

@@ -60,7 +60,7 @@ fn who(c: &Commit) -> (String, String) {
 
 pub(super) fn branch_row<'a>(app: &'a App, c: &'a Commit, row: Option<&'a Vec<(char, usize)>>, width: usize, cols: &BranchCols) -> Line<'a> {
     if !cols.wide {
-        return commit_line(app, c, row, width + 2);
+        return commit_line(app, c, row, width + 2, "");
     }
     let graph = &row.map_or(&[][..], |r| r.as_slice())[..row.map_or(0, |r| r.len().min(cols.graph))];
     let stat = app.branch_stats.get(&c.id);

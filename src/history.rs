@@ -12,6 +12,7 @@ use gix::objs::tree::EntryKind;
 use gix::traverse::commit::ParentIds;
 
 use crate::git::{Commit, Kind, Repo};
+use crate::search::in_commit;
 
 const ROWS_AHEAD: usize = 256;
 const HELPERS: usize = 4;
@@ -39,13 +40,32 @@ impl Drop for Walk {
 }
 
 impl Repo {
-    pub fn history(&self, start: ObjectId, path: &str) -> Walk {
+    pub fn history(&self, start: ObjectId, path: &str, term: &str) -> Walk {
+        let (path, term) = (path.to_string(), term.to_string());
+        self.walk(move |repo, stopped, tx| {
+            Walker::new(repo, start, &path)?.run(stopped, |row| !in_commit(&row.commit, &term) || tx.send(Ok(row)).is_ok())
+        })
+    }
+
+    pub fn find_commits(&self, start: ObjectId, term: &str) -> Walk {
+        let term = term.to_string();
+        self.walk(move |repo, stopped, tx| {
+            for id in repo.newest_first(start)? {
+                let commit = repo.describe(id?)?;
+                if stopped.load(Ordering::Relaxed) || (in_commit(&commit, &term) && tx.send(Ok(Row { commit, path: "".into() })).is_err()) {
+                    break;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn walk(&self, work: impl FnOnce(&Repo, &AtomicBool, &SyncSender<Result<Row>>) -> Result<()> + Send + 'static) -> Walk {
         let (tx, rows) = sync_channel(ROWS_AHEAD);
         let stop = Arc::new(AtomicBool::new(false));
-        let (path, stopped) = (path.to_string(), stop.clone());
+        let stopped = stop.clone();
         self.spawn(move |repo| {
-            let walked = Walker::new(&repo, start, &path).and_then(|walker| walker.run(&stopped, |row| tx.send(Ok(row)).is_ok()));
-            if let Err(e) = walked {
+            if let Err(e) = work(&repo, &stopped, &tx) {
                 let _ = tx.send(Err(e));
             }
         });
@@ -340,7 +360,7 @@ mod tests {
     const TEXT: &str = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n";
 
     fn rows(f: &Fixture, start: ObjectId, path: &str) -> Vec<(ObjectId, String)> {
-        f.repo.history(start, path).rows.iter().map(|row| row.unwrap()).map(|row| (row.commit.id, row.path.to_string())).collect()
+        f.repo.history(start, path, "").rows.iter().map(|row| row.unwrap()).map(|row| (row.commit.id, row.path.to_string())).collect()
     }
 
     fn ids(f: &Fixture, path: &str) -> Vec<ObjectId> {
@@ -380,6 +400,30 @@ mod tests {
         assert_eq!(rows(&f, b, "src/c.txt"), named([(root, "src/c.txt")]));
         assert!(ids(&f, "src/deep/b.txt/x").is_empty());
         assert!(f.repo.has_path(c, "src/deep") && f.repo.has_path(c, "a.txt") && !f.repo.has_path(c, "src/a.txt"));
+    }
+
+    #[test]
+    fn finds_commits_by_message_author_or_hash() {
+        let f = Fixture::new("history-find");
+        let commit = |path: &str, author: &str, message: &str| {
+            std::fs::write(f.dir.join(path), message).unwrap();
+            f.git(&["add", "-A"]);
+            f.git(&["commit", "--quiet", "--allow-empty", "--author", author, "-m", message]);
+            f.repo.head().unwrap()
+        };
+        let first = commit("a.txt", "Ada <ada@example.com>", "Add the scrollbar");
+        let second = commit("b.txt", "Bob <bob@example.com>", "fix typo\n\nin the scrollbar docs");
+        f.git(&["commit", "--quiet", "--allow-empty", "-m", "v1.0"]);
+        let empty = f.repo.head().unwrap();
+        let find = |term: &str| f.repo.find_commits(empty, term).rows.iter().map(|row| row.unwrap().commit.id).collect::<Vec<_>>();
+        assert_eq!(find(""), [empty, second, first]);
+        assert_eq!(find("scrollbar"), [second, first]);
+        assert_eq!((find("add"), find("Fix"), find("nothing")), (vec![first], vec![], vec![]));
+        assert_eq!((find("ada"), find("bob@"), find("v1")), (vec![first], vec![second], vec![empty]));
+        assert_eq!(find(&first.to_string()[..7].to_uppercase()), [first]);
+        assert_eq!(find(&first.to_string()[..7]), [first]);
+        let within: Vec<ObjectId> = f.repo.history(empty, "b.txt", "scrollbar").rows.iter().map(|row| row.unwrap().commit.id).collect();
+        assert_eq!(within, [second]);
     }
 
     #[test]

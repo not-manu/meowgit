@@ -7,7 +7,7 @@ use ratatui::widgets::Paragraph;
 use super::branch_log::{BranchCols, branch_header, branch_row};
 use super::cats::{draw_cat, draw_clean, sad_cat};
 use super::github::check_line;
-use super::lists::{icon_span, sync_color, tag_spans};
+use super::lists::{found_spans, found_style, icon_span, sync_color, tag_spans};
 use super::{beside_bar, draw_scrollbar, millis, rows};
 use crate::app::{App, View};
 use crate::ci::State;
@@ -37,8 +37,10 @@ pub(super) fn title(app: &App) -> Line<'_> {
     Line::from(spans)
 }
 
+const HEADING: Style = Style::new().fg(BLUE).add_modifier(Modifier::BOLD);
+
 fn heading<'a>(icon: Option<Span<'a>>, path: &'a str) -> Vec<Span<'a>> {
-    icon.into_iter().chain([Span::styled(path, Style::new().fg(BLUE).add_modifier(Modifier::BOLD))]).collect()
+    icon.into_iter().chain([Span::styled(path, HEADING)]).collect()
 }
 
 fn path_icon(path: &str) -> Span<'static> {
@@ -59,15 +61,17 @@ pub(super) fn draw_diff(f: &mut Frame, app: &App, area: Rect) {
     let cols = BranchCols::of(app, area.width as usize);
     let first = app.scroll.min(app.diff.len());
     let (hunk, picked) = app.marked();
+    let found = |i: usize, l: &DiffLine, text: &str, style: Style| found_spans(text, app.found_in(l), style, app.matches.on_line(first + i));
     f.render_widget(Paragraph::new("").style(Style::new().bg(UI_FAINT)), rows(&hunk, first, area));
     let lines: Vec<Line> = app.diff[first..]
         .iter()
         .enumerate()
         .take(area.height as usize)
         .map(|(i, l)| match l.kind {
-            LineKind::Message => Line::styled(l.text.as_str(), Style::new().fg(TX)),
+            LineKind::Message => Line::from(found(i, l, &l.text, Style::new().fg(TX))),
             LineKind::File => {
-                let mut spans = heading(icons.then(|| path_icon(&l.text)), &l.text);
+                let mut spans: Vec<Span> = icons.then(|| path_icon(&l.text)).into_iter().collect();
+                spans.extend(found(i, l, &l.text, HEADING));
                 if let (Some(a), Some(d)) = (l.old, l.new) {
                     spans.push(Span::styled(format!("  +{a}"), Style::new().fg(GREEN)));
                     spans.push(Span::styled(format!(" -{d}"), Style::new().fg(RED)));
@@ -79,10 +83,8 @@ pub(super) fn draw_diff(f: &mut Frame, app: &App, area: Rect) {
                 let Some(c) = app.log.selected() else { return Line::default() };
                 let mut spans = vec![Span::styled(format!("  {}  ", c.short), Style::new().fg(sync_color(c.sync)))];
                 spans.extend(tag_spans(app, &c.id));
-                spans.extend([
-                    Span::styled(author, Style::new().fg(theme::author_color(author))),
-                    Span::styled(format!("  {when}"), Style::new().fg(TX2)),
-                ]);
+                spans.extend(found(i, l, author, Style::new().fg(theme::author_color(author))));
+                spans.push(Span::styled(format!("  {when}"), Style::new().fg(TX2)));
                 Line::from(spans)
             }
             LineKind::Check => {
@@ -95,7 +97,7 @@ pub(super) fn draw_diff(f: &mut Frame, app: &App, area: Rect) {
                 Some(c) => branch_row(app, c, app.branch_graph.rows.get(l.file), area.width as usize, &cols),
                 None => Line::default(),
             },
-            LineKind::Subject => Line::styled(l.text.as_str(), Style::new().fg(TX).add_modifier(Modifier::BOLD)),
+            LineKind::Subject => Line::from(found(i, l, &l.text, Style::new().fg(TX).add_modifier(Modifier::BOLD))),
             LineKind::Stat => {
                 let (a, d) = (l.old.unwrap_or(0), l.new.unwrap_or(0));
                 let total = l.file == usize::MAX;
@@ -130,6 +132,7 @@ pub(super) fn draw_diff(f: &mut Frame, app: &App, area: Rect) {
                 };
                 let gutter = match first + i {
                     i if picked.contains(&i) => Style::new().fg(TAG).bg(TAG_BG),
+                    i if app.matches.on_line(i).is_some() => Style::new().fg(ORANGE).bg(if hunk.contains(&i) { UI } else { bg }),
                     i if hunk.contains(&i) => Style::new().fg(TX).bg(UI),
                     _ => Style::new().fg(TX2),
                 };
@@ -141,11 +144,8 @@ pub(super) fn draw_diff(f: &mut Frame, app: &App, area: Rect) {
                     Span::styled(format!("{number:>w$} ", w = 4 - cut.chars().count()), gutter),
                     Span::raw(" "),
                 ];
-                let found = match (&app.search, app.view) {
-                    (Some(s), View::Status) => crate::search::find(&l.text, &s.input.text),
-                    _ => Vec::new(),
-                };
-                spans.extend(code_spans(&l.text, app.line_highlights(l).unwrap_or_default(), l.emph.as_ref(), word_bg, &found));
+                let hits = crate::search::find(&l.text, app.found_in(l));
+                spans.extend(code_spans(&l.text, app.line_highlights(l).unwrap_or_default(), l.emph.as_ref(), word_bg, &hits, app.matches.on_line(first + i)));
                 if l.unended && l.old.is_some() != l.new.is_some() {
                     spans.push(Span::styled("  no newline at the end", Style::new().fg(TX2)));
                 }
@@ -156,7 +156,7 @@ pub(super) fn draw_diff(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Paragraph::new(lines), area);
     for at in rows(&picked, first, area).positions() {
         let cell = &mut f.buffer_mut()[at];
-        if ![TAG_BG, YELLOW].contains(&cell.bg) {
+        if ![TAG_BG, YELLOW, ORANGE].contains(&cell.bg) {
             cell.bg = UI_2;
         }
     }
@@ -196,6 +196,7 @@ fn code_spans<'a>(
     emph: Option<&std::ops::Range<usize>>,
     word_bg: Color,
     found: &[std::ops::Range<usize>],
+    current: Option<usize>,
 ) -> Vec<Span<'a>> {
     let mut cuts = vec![0, text.len()];
     for r in found {
@@ -219,7 +220,7 @@ fn code_spans<'a>(
                 .find(|(s, e, _)| *s <= start && end <= *e)
                 .map_or(Style::new().fg(TX), |(_, _, style)| *style);
             let style = if emph.is_some_and(|r| r.start <= start && end <= r.end) { style.bg(word_bg) } else { style };
-            let style = if found.iter().any(|r| r.start <= start && end <= r.end) { style.fg(BLACK).bg(YELLOW) } else { style };
+            let style = found.iter().find(|r| r.start <= start && end <= r.end).map_or(style, |r| found_style(style, r.start, current));
             let piece = &text[start..end];
             if piece.contains('\t') { Span::styled(piece.replace('\t', "    "), style) } else { Span::styled(piece, style) }
         })
