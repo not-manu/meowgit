@@ -87,8 +87,11 @@ impl App {
     pub(super) fn next_match(&mut self, forward: bool) {
         self.stop_lines();
         self.flush();
-        let from = if self.on_screen().contains(&self.cursor.at) { self.cursor.at } else { self.scroll };
-        self.go_to_match(from, forward);
+        self.go_to_match(self.here(), forward);
+    }
+
+    pub(super) fn here(&self) -> usize {
+        if self.on_screen().contains(&self.cursor.at) { self.cursor.at } else { self.scroll }
     }
 
     fn on_screen(&self) -> Range<usize> {

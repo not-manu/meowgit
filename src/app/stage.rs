@@ -51,18 +51,24 @@ fn status(repo: &mut Repo) -> Status {
 }
 
 impl App {
-    pub(super) fn toggle_stage(&mut self, all: bool) {
-        if self.view == View::Branches && !all {
-            return self.checkout();
+    pub(super) fn toggle_stage(&mut self) {
+        match self.view {
+            View::Branches => self.checkout(),
+            View::Status => self.toggle_files(self.row_changes()),
+            View::Log | View::Github => {}
         }
-        if self.view != View::Status {
-            return;
+    }
+
+    pub(super) fn toggle_file(&mut self) {
+        if let Some(file) = self.file_here().cloned() {
+            self.toggle_files(vec![file]);
         }
-        let files = if all { self.status.changes.clone() } else { self.row_changes() };
+    }
+
+    fn toggle_files(&mut self, files: Vec<Change>) {
         let stage = files.iter().any(|c| c.unstaged.is_some());
         if let [file] = &files[..]
             && !stage
-            && !all
             && let Some(edit) = self.repo.rewind(&file.path)
         {
             self.send(IndexOp::Edit(edit));
@@ -219,6 +225,22 @@ impl App {
             (false, true) => "unstage edits",
             (false, false) => "unstage",
         }
+    }
+
+    pub fn file_label(&self) -> &'static str {
+        match self.file_here().filter(|c| c.unstaged.is_none()) {
+            Some(c) if self.repo.base(&c.path).is_some() => "unstage edits",
+            Some(_) => "unstage file",
+            None => "stage file",
+        }
+    }
+
+    fn file_here(&self) -> Option<&Change> {
+        self.row_change().or_else(|| {
+            let line = self.here();
+            let file = self.files.iter().rfind(|f| f.lines.start <= line + 1)?;
+            self.all_changes.iter().find(|c| c.path == file.path)
+        })
     }
 
     fn row_change(&self) -> Option<&Change> {

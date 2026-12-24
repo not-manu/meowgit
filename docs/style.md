@@ -94,7 +94,7 @@ single source of truth (eza's theme is generated from it by
 - Dotfiles (`.gitignore`, `.env`) are plain `#878580`.
 - Directories: a gray `+` (collapsed) or blue `-` (expanded) before the name, like
   nvim-tree and eza; the name itself in blue with a blue trailing `/`. With icons on, a
-  closed or open folder icon takes the place of the `+` or `-` in the same colors, and
+  closed or open folder icon takes the place of the `+` or `-`, blue either way, and
   file icons sit in that same column, so names never move.
 - Git status as a single letter before or after the name: `M A D R ? U`, in the git
   colors. Renames as `old -> new`.
@@ -147,6 +147,8 @@ Match the delta setup used in lazygit (`~/.dotfiles/config/lazygit/config.yml`):
   file, so `space` takes them out and leaves the older version staged. In the file list
   `space` does that for the whole file and `u` unstages everything. mg only remembers the
   older version while it's open
+- in the diff, `space` takes the hunk and `a` the whole file it's in. In the file list `space`
+  takes the selected file or folder, and `/` at the top is everything
 - staging never moves the view or the cursor. Only `d` and `u` go to the next and
   previous hunk
 
@@ -211,5 +213,5 @@ One line at the bottom, lowercase `key action` pairs separated by two spaces, ke
 `#CECDC3` and actions in `#878580` (not `#575653`):
 
 ```
-space stage  a all  tab diff  c commit  q quit
+space stage  c commit  d discard  tab panel  q quit
 ```

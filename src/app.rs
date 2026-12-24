@@ -1072,8 +1072,7 @@ impl App {
             KeyCode::Esc => self.close(),
             KeyCode::Char('h') | KeyCode::Left => self.back(),
             KeyCode::Char('l') | KeyCode::Right | KeyCode::Enter => self.open(),
-            KeyCode::Char(' ') => self.toggle_stage(false),
-            KeyCode::Char('a') => self.toggle_stage(true),
+            KeyCode::Char(' ') => self.toggle_stage(),
             KeyCode::Char('u') => self.unstage(),
             KeyCode::Char('r') if on_commit => self.start_reword(),
             KeyCode::Char('r') => {

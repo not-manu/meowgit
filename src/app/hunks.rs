@@ -134,6 +134,7 @@ impl App {
             (KeyCode::Char('u'), None) => self.step(false),
             (KeyCode::Char('d' | 'u'), Some(_)) => {}
             (KeyCode::Char(' '), _) => self.stage_picked(),
+            (KeyCode::Char('a'), None) => self.toggle_file(),
             (KeyCode::Char('x'), _) => self.start_discard_picked(),
             _ => return false,
         }
@@ -279,7 +280,7 @@ impl App {
         match self.cursor.lines() {
             Some(lines) if self.diff[lines.clone()].iter().any(|l| l.at.is_some()) => "that's more than one hunk, pick lines from one",
             Some(_) => "no changes in these lines",
-            None if next_hunk(&self.diff, 0).is_none() => "no hunks here, use the file list",
+            None if next_hunk(&self.diff, 0).is_none() => "no hunks here, a takes the whole file",
             None => "no change here, d and u go to one",
         }
     }

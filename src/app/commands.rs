@@ -127,18 +127,17 @@ impl App {
             }
             View::Status if self.on_hunks() => {
                 add("space", if self.on_staged() { "unstage hunk" } else { "stage hunk" }, KeyCode::Char(' '));
+                add("a", self.file_label(), KeyCode::Char('a'));
                 add("v", "select lines", KeyCode::Char('v'));
                 add("x", "discard hunk", KeyCode::Char('x'));
                 add("d", "next hunk", KeyCode::Char('d'));
                 add("u", "previous hunk", KeyCode::Char('u'));
                 add("c", "commit staged changes", KeyCode::Char('c'));
-                add("a", "stage or unstage all", KeyCode::Char('a'));
             }
             View::Status => {
                 add("c", "commit staged changes", KeyCode::Char('c'));
                 add("space", self.stage_label(), KeyCode::Char(' '));
                 add("u", "unstage the whole file", KeyCode::Char('u'));
-                add("a", "stage or unstage all", KeyCode::Char('a'));
                 add("d", "discard changes", KeyCode::Char('d'));
                 add("/", "grep changes", KeyCode::Char('/'));
             }

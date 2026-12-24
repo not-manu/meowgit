@@ -147,10 +147,10 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
         _ if app.searching_diff().is_some_and(|w| w.typing) => vec![("enter", "keep"), ("esc", "cancel")],
         _ if app.on_results() && app.query().is_some_and(|q| q.typing) => vec![("enter", "keep"), ("esc", "cancel")],
         _ if app.selecting() => line_keys(app),
-        _ if app.searching_diff().is_some() => [&[("n/N", "next match"), ("esc", "clear")][..], if app.on_hunks() { hunk_keys(app) } else { &LINE_KEYS }].concat(),
-        Some(_) if app.on_hunks() => [&[("n/N", "next match")], hunk_keys(app)].concat(),
+        _ if app.searching_diff().is_some() => [vec![("n/N", "next match"), ("esc", "clear")], if app.on_hunks() { hunk_keys(app) } else { LINE_KEYS.to_vec() }].concat(),
+        Some(_) if app.on_hunks() => [vec![("n/N", "next match")], hunk_keys(app)].concat(),
         Some(_) => vec![("n/N", "next match"), ("/", "new search"), ("esc", "clear")],
-        None if app.on_hunks() => hunk_keys(app).to_vec(),
+        None if app.on_hunks() => hunk_keys(app),
         None if app.on_lines() => LINE_KEYS.to_vec(),
         None if app.focus == Focus::Diff => DIFF_KEYS.to_vec(),
         None if app.on_results() => vec![("enter", "files"), ("n/N", "next match"), ("/", "new search"), ("esc", "show in all commits"), ("0", "diff"), ("?", "commands")],
@@ -173,11 +173,9 @@ fn line_keys(app: &App) -> Vec<(&'static str, &'static str)> {
     keys
 }
 
-fn hunk_keys(app: &App) -> &'static [(&'static str, &'static str)] {
-    match app.on_staged() {
-        true => &[("space", "unstage hunk"), ("d/u", "next/previous"), ("v", "lines"), ("x", "discard"), ("/", "search"), ("j/k", "scroll"), ("ctrl-d/u", "page"), ("?", "commands"), ("q", "back")],
-        false => &[("space", "stage hunk"), ("d/u", "next/previous"), ("v", "lines"), ("x", "discard"), ("/", "search"), ("j/k", "scroll"), ("ctrl-d/u", "page"), ("?", "commands"), ("q", "back")],
-    }
+fn hunk_keys(app: &App) -> Vec<(&'static str, &'static str)> {
+    let hunk = if app.on_staged() { "unstage hunk" } else { "stage hunk" };
+    [&[("space", hunk), ("a", app.file_label()), ("d/u", "next/previous"), ("v", "lines"), ("x", "discard")], &LINE_KEYS[1..]].concat()
 }
 
 fn github_keys(app: &App) -> Vec<(&'static str, &'static str)> {
@@ -214,7 +212,6 @@ fn keys(app: &App) -> &'static [(&'static str, &'static str)] {
     match (app.view, app.log.open.is_some()) {
         (View::Log, false) if !app.histories.is_empty() => &[("enter", "files"), ("/", "search"), ("o", "checks on github"), ("tab", "panel"), ("0", "diff"), ("?", "commands"), ("q", "back")],
         (View::Status, _) => &[
-            ("a", "all"),
             ("c", "commit"),
             ("d", "discard"),
             ("/", "grep"),
