@@ -185,6 +185,17 @@ impl App {
         }
     }
 
+    pub fn staged_label(&self) -> Option<&'static str> {
+        let files = self.status.files();
+        let any = |side: fn(&Change) -> bool| files.iter().any(|&i| side(&self.status.changes[i]));
+        match (any(|c| c.staged.is_some()), any(|c| c.unstaged.is_some())) {
+            (true, true) => Some("partly staged"),
+            (true, false) => Some("staged changes"),
+            (false, true) => Some("unstaged changes"),
+            (false, false) => None,
+        }
+    }
+
     pub fn review(&self) -> Review {
         let mut review = Review { total: self.all_changes.len(), ..Default::default() };
         for change in &self.all_changes {

@@ -1,7 +1,7 @@
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
-use ratatui::layout::Position;
+use ratatui::layout::{Position, Rect};
 
-use super::{App, Focus, PanelHit};
+use super::{App, Focus, PanelHit, View};
 use crate::popup::Popup;
 use crate::scrollbar::Grab;
 
@@ -48,14 +48,21 @@ impl App {
         }
         if let Some((view, bar)) = self.hits.panels.iter().find_map(|p| Some((p.view, Grab::new(at, p.list, p.top, p.len)?))) {
             self.switch(view);
-            self.bar = Some((view, bar));
+            self.bar = Some((Some(view), bar));
+            return self.slide(at);
+        }
+        let text = self.hits.text;
+        let beside = Position { x: at.x.min(text.right()), ..at };
+        if let Some(bar) = Grab::new(beside, text, self.scroll, self.diff.len()).filter(|_| self.view != View::Github) {
+            self.focus = Focus::Diff;
+            self.bar = Some((None, bar));
             return self.slide(at);
         }
         if self.hits.diff.contains(at) {
             self.focus = Focus::Diff;
             if self.on_lines() {
                 self.flush();
-                let (line, len) = (self.scroll + (at.y - self.hits.diff.y).saturating_sub(1) as usize, self.diff.len());
+                let (line, len) = (self.scroll + at.y.saturating_sub(text.y) as usize, self.diff.len());
                 self.click_line(line);
                 self.flush();
                 self.grab = Some((line, at.x)).filter(|_| line < len && len == self.diff.len());
@@ -77,6 +84,10 @@ impl App {
 
     fn slide(&mut self, at: Position) {
         let Some((view, bar)) = self.bar else { return };
+        let Some(view) = view else {
+            let top = bar.top(at, self.scroll).unwrap_or(self.scroll);
+            return self.scroll_by(top as isize - self.scroll as isize);
+        };
         let Some(panel) = self.hits.panels.iter_mut().find(|p| p.view == view) else { return };
         let Some(top) = bar.top(at, panel.top) else { return };
         panel.top = top;
@@ -87,7 +98,7 @@ impl App {
     fn drag(&mut self, at: Position) {
         self.slide(at);
         let Some((from, x)) = self.grab.filter(|_| self.on_lines()) else { return };
-        let row = (at.y as usize).checked_sub(self.hits.diff.y as usize + 1);
+        let row = at.y.checked_sub(self.hits.text.y).map(usize::from);
         let line = row.map_or(self.scroll.saturating_sub(1), |row| self.scroll + row.min(self.page));
         if self.selecting() || line != from || at.x.abs_diff(x) > JITTER {
             self.select_lines(from, line);
@@ -102,7 +113,7 @@ impl App {
         if self.palette.is_some() {
             return self.palette_key(KeyEvent::from(if delta > 0 { KeyCode::Down } else { KeyCode::Up }));
         }
-        if self.hits.diff.contains(at) {
+        if (Rect { width: self.hits.diff.width + 6, ..self.hits.diff }).contains(at) {
             return self.scroll_by(delta * 3);
         }
         let Some(view) = self.hits.panels.iter().find(|p| p.area.contains(at)).map(|p| p.view) else { return };

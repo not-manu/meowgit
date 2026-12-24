@@ -8,20 +8,37 @@ use super::branch_log::{BranchCols, branch_header, branch_row};
 use super::cats::{draw_cat, draw_clean, sad_cat};
 use super::github::check_line;
 use super::lists::{icon_span, sync_color, tag_spans};
-use super::{millis, rows};
+use super::{beside_bar, draw_scrollbar, millis, rows};
 use crate::app::{App, View};
 use crate::ci::State;
 use crate::config::ICONS;
-use crate::diff::{LineKind, Mark};
+use crate::diff::{DiffLine, LineKind, Mark, Source};
+use crate::scrollbar::mark_rows;
+use crate::icons;
 use crate::theme::{self, *};
 
-pub(super) fn title(app: &App) -> String {
-    let path = app.tree().and_then(|t| t.selected()).map(|r| r.path.as_str()).unwrap_or_default();
-    match (app.view, app.log.selected()) {
-        (View::Log, Some(commit)) if app.log.open.is_some() => format!("{}  {path}", commit.short),
-        (View::Log, _) => app.row_path().unwrap_or_default().to_string(),
-        _ => path.to_string(),
+pub(super) fn title(app: &App) -> Line<'_> {
+    let Some(row) = app.tree().and_then(|t| t.selected()) else {
+        return Line::from(heading(None, app.row_path().filter(|_| app.view == View::Log).unwrap_or_default()));
+    };
+    let icon = app.config.on(&ICONS).then(|| match row.is_dir() {
+        true => Span::styled(format!("{} ", icons::folder(row.expanded)), Style::new().fg(BLUE)),
+        false => path_icon(&row.path),
+    });
+    let commit = app.log.selected().filter(|_| app.view == View::Log);
+    let mut spans: Vec<Span> = commit.map(|c| Span::styled(format!("{}  ", c.short), Style::new().fg(TX2))).into_iter().collect();
+    if !row.path.is_empty() {
+        spans.extend(heading(icon, &row.path));
     }
+    if let Some(label) = app.staged_label().filter(|_| app.view == View::Status) {
+        let gap = if spans.is_empty() { "" } else { "  " };
+        spans.extend([Span::raw(gap), Span::styled(label, Style::new().fg(TX2))]);
+    }
+    Line::from(spans)
+}
+
+fn heading<'a>(icon: Option<Span<'a>>, path: &'a str) -> Vec<Span<'a>> {
+    icon.into_iter().chain([Span::styled(path, Style::new().fg(BLUE).add_modifier(Modifier::BOLD))]).collect()
 }
 
 fn path_icon(path: &str) -> Span<'static> {
@@ -35,6 +52,8 @@ pub(super) fn draw_diff(f: &mut Frame, app: &App, area: Rect) {
     if app.grep_empty() {
         return draw_cat(f, sad_cat(millis()), &[" no matches"], area);
     }
+    let bar = area;
+    let area = beside_bar(area);
     let stats = StatWidths::of(&app.diff);
     let icons = app.config.on(&ICONS);
     let cols = BranchCols::of(app, area.width as usize);
@@ -46,11 +65,9 @@ pub(super) fn draw_diff(f: &mut Frame, app: &App, area: Rect) {
         .enumerate()
         .take(area.height as usize)
         .map(|(i, l)| match l.kind {
-            LineKind::Title => Line::styled(l.text.as_str(), Style::new().fg(TX2).add_modifier(Modifier::BOLD)),
             LineKind::Message => Line::styled(l.text.as_str(), Style::new().fg(TX)),
             LineKind::File => {
-                let mut spans = if icons { vec![path_icon(&l.text)] } else { Vec::new() };
-                spans.push(Span::styled(l.text.as_str(), Style::new().fg(BLUE).add_modifier(Modifier::BOLD)));
+                let mut spans = heading(icons.then(|| path_icon(&l.text)), &l.text);
                 if let (Some(a), Some(d)) = (l.old, l.new) {
                     spans.push(Span::styled(format!("  +{a}"), Style::new().fg(GREEN)));
                     spans.push(Span::styled(format!(" -{d}"), Style::new().fg(RED)));
@@ -143,6 +160,34 @@ pub(super) fn draw_diff(f: &mut Frame, app: &App, area: Rect) {
             cell.bg = UI_2;
         }
     }
+    draw_scrollbar(f, bar, first, app.diff.len());
+    f.render_widget(Paragraph::new(change_marks(app, bar.height as usize)), Rect { x: bar.right() + 2, width: 1, ..bar });
+}
+
+fn change_marks(app: &App, height: usize) -> Vec<Line<'static>> {
+    let mut source = app.diff.iter().filter(|l| l.is_source()).map(|l| change(app, l));
+    let first = source.next().flatten();
+    if app.view != View::Status || app.diff.len() <= height || (first.is_some() && source.all(|c| c == first)) {
+        return Vec::new();
+    }
+    let changes = app.diff.iter().enumerate().filter_map(|(i, l)| Some((i, change(app, l)?)));
+    let color = |mark| match mark {
+        (true, true) => ADD_BAR,
+        (true, false) => DEL_BAR,
+        (false, true) => ADD_WORD_BG,
+        (false, false) => DEL_WORD_BG,
+    };
+    mark_rows(app.diff.len(), height, changes).into_iter().map(|mark| mark.map_or(Line::default(), |mark| Line::styled("┃", Style::new().fg(color(mark))))).collect()
+}
+
+fn change(app: &App, line: &DiffLine) -> Option<(bool, bool)> {
+    let added = match (line.mark, line.kind) {
+        (Some(Mark::Removed), _) | (None, LineKind::Del) => false,
+        (Some(_), _) | (None, LineKind::Add) => true,
+        _ => return None,
+    };
+    let unstaged = line.mark.is_none() && app.files.get(line.file).is_none_or(|f| f.source != Source::Staged);
+    Some((unstaged, added))
 }
 
 fn code_spans<'a>(
@@ -188,7 +233,7 @@ struct StatWidths {
 }
 
 impl StatWidths {
-    fn of(lines: &[crate::diff::DiffLine]) -> Self {
+    fn of(lines: &[DiffLine]) -> Self {
         let stats: Vec<(u32, u32)> = lines
             .iter()
             .take_while(|l| l.kind != LineKind::File)

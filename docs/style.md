@@ -136,6 +136,10 @@ Match the delta setup used in lazygit (`~/.dotfiles/config/lazygit/config.yml`):
 - one column of line numbers in `#878580`, from the new file, like an nvim buffer. Removed
   lines have none. The `+`, `-` or mark goes left of the number, no `│` separators
 - no `@@` headers, a blank line between the changed parts
+- the title row is the open file or folder, bold blue with its icon like the file headings in
+  a folder, then `unstaged changes`, `staged changes` or `partly staged`. `0 diff` is at the
+  right end, above the scrollbar's colors, and an empty row follows
+- the panel has three empty columns on both sides
 - file labels: modified none, added `+`, removed `-`, renamed `>`
 - added / removed lines as subtle green / red backgrounds, with stronger
   backgrounds for the changed words
@@ -169,6 +173,19 @@ in `#282726` with a `┃` thumb in `#575653`, only shown when the content overfl
 list has it in the empty column at its right edge, so rows never move, with one more empty
 column between it and the diff panel. Dragging the thumb or clicking the track scrolls, and
 the selected row moves along only when it would leave the screen.
+
+Text always stops two columns before the bar, in the lists and the diff.
+
+The diff panel has the same one, right of the text. For files and folders in the files panel, a
+second line right of it shows where the changes are, with an empty column on both sides. It's
+only the colors, a `┃` per change and nothing in between:
+
+- added or changed `#434A23`, only removed `#612B26`
+- already staged `#252D09` and `#3E1715`
+
+The colors never move while scrolling: each one sits where its line is in the whole diff, so
+the ones beside the thumb are on screen, give or take a row. A file that's entirely new or
+deleted has none, and neither do commits, where a big one would just be a solid line.
 
 ## Spinner and status
 

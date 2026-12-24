@@ -163,7 +163,7 @@ fn draw_runs(f: &mut Frame, app: &App, cursor: Color, area: Rect, top: usize) {
         .map(|(i, r)| {
             let time = format!("{:>4}", ago(r.created));
             let took = if wide { format!("  {:>6}", ci::duration(r.started, if r.state.active() { 0 } else { r.updated })) } else { String::new() };
-            let room = width.saturating_sub(4 + 2 + names + 1 + time.len() + took.len() + 1);
+            let room = width.saturating_sub(4 + 2 + names + 1 + time.len() + took.len() + 2);
             let line = Line::from(vec![
                 Span::raw("  "),
                 state_glyph(r.state),

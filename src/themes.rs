@@ -218,6 +218,8 @@ impl Palette {
             (DEL_BG, del),
             (ADD_WORD_BG, add_word),
             (DEL_WORD_BG, del_word),
+            (ADD_BAR, tinted(self.green, 35, 45)),
+            (DEL_BAR, tinted(self.red, 35, 45)),
             (TAG, vivid(softer(purple), &[luminance(tag_bg)], 4.5)),
             (TAG_BG, tag_bg),
             (PAPER, paper),
@@ -241,12 +243,14 @@ impl Palette {
 
 fn terminal() -> Theme {
     let ink = |role, color| (role, plain(color));
-    let dim = |role| (role, Look { style: Modifier::DIM, ..plain(Color::Reset) });
+    let dim = |role, color| (role, Look { style: Modifier::DIM, ..plain(color) });
     let block = |role, color| (role, Look { color: Color::Reset, text: Some(color), style: Modifier::REVERSED });
     let brands = [Color::Blue, Color::Cyan, Color::LightBlue, Color::Magenta, Color::LightMagenta];
     let roles = [(RED, Color::Red), (GREEN, Color::Green), (YELLOW, Color::Yellow), (BLUE, Color::Blue), (PURPLE, Color::LightBlue), (TX, Color::Reset)];
     let mut inks: Vec<(Color, Look)> = roles.into_iter().chain(BRANDS.into_iter().zip(brands)).map(|(role, color)| ink(role, color)).collect();
-    inks.extend([TX2, TX3, GREY, UI, UI_2].map(dim));
+    inks.extend([TX2, TX3, GREY, UI, UI_2].map(|role| dim(role, Color::Reset)));
+    inks.extend([ADD_BAR, ADD_WORD_BG].map(|role| dim(role, Color::Green)));
+    inks.extend([DEL_BAR, DEL_WORD_BG].map(|role| dim(role, Color::Red)));
     inks.extend([ink(PAPER, Color::Reset), ink(BLUE_DARK, Color::Blue), ink(Color::Reset, Color::Reset)]);
     inks.extend((0..BRANDS.len()).map(|i| ink(lane_color(i + BRANDS.len()), brands[i])));
     inks.extend(extension_colors().map(|color| ink(color, brands[nearest_brand(color)])));
@@ -441,6 +445,22 @@ mod tests {
             }
             for (what, fg, bg) in [("button", PAPER, BUTTON), ("danger button", PAPER, BUTTON_DANGER), ("tag", TAG, TAG_BG), ("search match", BLACK, YELLOW), ("cursor", BLACK, TX)] {
                 check(what, fg, false, bg, if what == "search match" { 3.0 } else { 4.5 });
+            }
+        }
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    #[test]
+    fn scrollbar_marks_are_quieter_than_the_thumb() {
+        let mut problems = Vec::new();
+        for (name, _) in all().filter(|(name, _)| *name != TERMINAL) {
+            let theme = Theme::named(name);
+            let thumb = ratio(&theme, TX3, false, PANEL);
+            for (unstaged, staged) in [(ADD_BAR, ADD_WORD_BG), (DEL_BAR, DEL_WORD_BG)] {
+                let [unstaged, staged] = [unstaged, staged].map(|role| ratio(&theme, role, false, PANEL));
+                if unstaged > thumb * 0.9 || unstaged < staged * 1.1 {
+                    problems.push(format!("{name}: thumb {thumb:.2}, unstaged {unstaged:.2}, staged {staged:.2}"));
+                }
             }
         }
         assert!(problems.is_empty(), "{}", problems.join("\n"));

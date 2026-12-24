@@ -42,18 +42,19 @@ fn layout(f: &mut Frame, widest: usize) -> [Rect; 3] {
         Layout::horizontal([Constraint::Length(left_width + 1), Constraint::Length(3), Constraint::Fill(1)]).areas(main);
     f.render_widget(Paragraph::new("").style(Style::new().bg(BLACK)), Rect { height: screen.height, ..left });
     let inner = Rect { y: left.y + 1, width: left.width.saturating_sub(1), height: left.height.saturating_sub(1), ..left };
-    let right = Rect { y: right.y + 1, height: right.height.saturating_sub(1), ..right };
+    let right = Rect { y: right.y + 1, width: right.width.saturating_sub(4), height: right.height.saturating_sub(1), ..right };
     [inner, right, status]
 }
 
 pub fn draw(f: &mut Frame, app: &mut App) {
     let widest = app.status.rows.iter().map(row_width).max().unwrap_or(0);
     let [inner, diff, status] = layout(f, widest);
-    app.page = diff.height.saturating_sub(1) as usize;
+    let text = Rect { y: diff.y + 2, height: diff.height.saturating_sub(2), ..diff };
+    app.page = text.height as usize;
     let views = app.views();
     let weight = |v: &View| Constraint::Fill(if matches!(v, View::Branches | View::Github) { 1 } else { 2 });
     let panels = Layout::vertical(views.iter().map(weight)).split(inner);
-    let mut hits = Hits { diff, ..Hits::default() };
+    let mut hits = Hits { diff, text, ..Hits::default() };
     for (view, &area) in views.into_iter().zip(panels.iter()) {
         draw_panel(f, app, view, area, &mut hits);
     }
@@ -67,8 +68,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     }
     app.theme.paint(f.buffer_mut(), hits.popup);
     if let Some(flash) = app.flash.as_ref().filter(|_| hits.popup.is_none()) {
-        let area = Rect { y: diff.y + 1, height: diff.height.saturating_sub(1), ..diff };
-        app.theme.flash(f.buffer_mut(), rows(&flash.lines, app.scroll, area), flash.percent());
+        app.theme.flash(f.buffer_mut(), rows(&flash.lines, app.scroll, beside_bar(text)), flash.percent());
     }
     app.hits = hits;
 }
@@ -141,20 +141,19 @@ fn draw_panel(f: &mut Frame, app: &App, view: View, area: Rect, hits: &mut Hits)
 
 fn draw_main(f: &mut Frame, app: &App, area: Rect, hits: &mut Hits) {
     let (name, title) = match app.view {
-        View::Github => ("github", github::title(app, area.width.saturating_sub(12) as usize)),
+        View::Github => ("github", Line::styled(github::title(app, area.width.saturating_sub(7) as usize), Style::new().fg(TX2))),
         _ => ("diff", diff::title(app)),
     };
-    f.render_widget(Paragraph::new(Line::styled(title, Style::new().fg(TX2))), Rect { height: 1, ..area });
+    f.render_widget(Paragraph::new(title), Rect { height: 1, ..area });
     let [num, name] = panel_title("0", name, (app.focus == Focus::Diff).then_some(true));
     let badge = Line::from(vec![num, Span::styled(name.content.trim_end().to_string(), name.style)]);
     let width = (badge.width() as u16 + 2).min(area.width);
-    let spot = Rect { x: area.right() - width, width, height: 1, ..area };
+    let spot = Rect { x: area.right() + 3 - width, width, height: 1, ..area };
     f.render_widget(Paragraph::new(badge).alignment(Alignment::Right).style(Style::new().bg(PANEL)), spot);
     hits.keys.push((spot, KeyCode::Char('0')));
-    let area = Rect { y: area.y + 1, height: area.height.saturating_sub(1), ..area };
     match app.view {
-        View::Github => draw_view(f, app, area, hits),
-        _ => draw_diff(f, app, area),
+        View::Github => draw_view(f, app, hits.text, hits),
+        _ => draw_diff(f, app, hits.text),
     }
 }
 
@@ -195,6 +194,10 @@ fn draw_rows(f: &mut Frame, lines: Vec<Line>, area: Rect) {
         f.buffer_mut().set_style(Rect { y, height: 1, ..area }, line.style);
     }
     f.render_widget(Paragraph::new(lines), area);
+}
+
+fn beside_bar(area: Rect) -> Rect {
+    Rect { width: area.width.saturating_sub(2), ..area }
 }
 
 fn draw_scrollbar(f: &mut Frame, list: Rect, top: usize, len: usize) {

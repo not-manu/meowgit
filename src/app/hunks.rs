@@ -352,7 +352,7 @@ fn changed(lines: &[DiffLine], range: Range<usize>) -> Option<Range<usize>> {
 
 fn around(lines: &[DiffLine], hunk: Range<usize>) -> Range<usize> {
     let rest = |l: &&DiffLine| l.kind == LineKind::Rest;
-    let header = |l: &&DiffLine| matches!(l.kind, LineKind::File | LineKind::Title) || (l.kind == LineKind::Info && l.text.is_empty());
+    let header = |l: &&DiffLine| l.kind == LineKind::File || (l.kind == LineKind::Info && l.text.is_empty());
     let start = hunk.start - lines[..hunk.start].iter().rev().take(3).take_while(rest).count();
     let start = start - lines[..start].iter().rev().take_while(header).count();
     start..hunk.end + lines[hunk.end..].iter().take(3).take_while(rest).count()

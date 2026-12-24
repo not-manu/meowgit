@@ -51,6 +51,7 @@ impl View {
 pub struct Hits {
     pub panels: Vec<PanelHit>,
     pub diff: Rect,
+    pub text: Rect,
     pub keys: Vec<(Rect, KeyCode)>,
     pub spots: Vec<(Rect, Do)>,
     pub popup: Option<Rect>,
@@ -124,7 +125,7 @@ pub struct App {
     pub cursor: Cursor,
     pub flash: Option<Flash>,
     grab: Option<(usize, u16)>,
-    bar: Option<(View, Grab)>,
+    bar: Option<(Option<View>, Grab)>,
     rendered: std::collections::HashMap<gix::ObjectId, Rendered>,
     pub scroll: usize,
     pub page: usize,
@@ -450,13 +451,6 @@ impl App {
                 let files = self.status.files();
                 let headers = self.status.selected().is_some_and(|r| r.is_dir());
                 let section: Vec<Change> = files.iter().map(|&i| self.status.changes[i].clone()).collect();
-                let title = match (section.iter().any(|c| c.staged.is_some()), section.iter().any(|c| c.unstaged.is_some())) {
-                    (true, true) => "partly staged",
-                    (true, false) => "staged changes",
-                    (false, true) => "unstaged changes",
-                    (false, false) => return,
-                };
-                self.diff.push(DiffLine::plain(LineKind::Title, title));
                 self.push_files(&section, headers);
             }
             (View::Branches, _) => {
@@ -568,7 +562,9 @@ impl App {
                 break;
             }
             if headers {
-                self.diff.push(DiffLine::plain(LineKind::Info, ""));
+                if !self.diff.is_empty() {
+                    self.diff.push(DiffLine::plain(LineKind::Info, ""));
+                }
                 self.diff.push(DiffLine::plain(LineKind::File, change.label()));
             }
             let body = self.diff.len();

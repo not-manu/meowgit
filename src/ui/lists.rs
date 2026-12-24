@@ -15,7 +15,7 @@ use crate::theme::{self, *};
 use crate::tree::{Row, TreeView};
 
 pub(super) fn row_width(row: &Row) -> usize {
-    row.depth * 2 + 4 + row.name.chars().count() + 3
+    row.depth * 2 + 4 + row.name.chars().count() + 4
 }
 
 pub(super) fn draw_tree(f: &mut Frame, app: &App, tree: &TreeView, commit: bool, cursor: Color, area: Rect, top: usize) {
@@ -69,7 +69,7 @@ fn tree_line<'a>(row: &'a Row, changes: &[Change], commit: bool, icons: bool, ex
         spans.push(Span::styled(format!(" ← {shown}"), Style::new().fg(TX2)));
     }
     let used: usize = spans.iter().map(|s| s.width()).sum();
-    spans.push(Span::raw(" ".repeat(width.saturating_sub(used + 3))));
+    spans.push(Span::raw(" ".repeat(width.saturating_sub(used + 4))));
     if commit {
         let kind = change.staged.unwrap_or(Kind::Modified);
         spans.push(Span::raw(" "));

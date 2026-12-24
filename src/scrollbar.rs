@@ -33,9 +33,21 @@ impl Grab {
 
 pub fn thumb(top: usize, len: usize, height: usize) -> Option<Range<usize>> {
     let hidden = len.checked_sub(height).filter(|&hidden| hidden > 0 && height > 0)?;
-    let size = (height * height / len).max(1);
-    let start = (top.min(hidden) * (height - size)).div_ceil(hidden);
+    let size = (height * height).div_ceil(len).min(height - 1).max(1);
+    let room = height - size;
+    let start = (top.min(hidden) * room).div_ceil(hidden);
+    let start = if top < hidden && room > 1 { start.min(room - 1) } else { start };
     Some(start..start + size)
+}
+
+pub fn mark_rows<T: Copy + Ord>(len: usize, height: usize, marks: impl Iterator<Item = (usize, T)>) -> Vec<Option<T>> {
+    let mut rows = vec![None; height];
+    for (line, mark) in marks {
+        if let Some(best) = rows.get_mut(line * height / len) {
+            *best = (*best).max(Some(mark));
+        }
+    }
+    rows
 }
 
 #[cfg(test)]
@@ -50,6 +62,21 @@ mod tests {
             assert_eq!((at(0).start, at(len - height).end, at(len).end), (0, height, height), "{len} in {height}");
             assert!((0..len - height).all(|top| at(top).start <= at(top + 1).start && !at(top).is_empty()));
         }
+    }
+
+    #[test]
+    fn marks_on_screen_stay_within_a_row_of_the_thumb() {
+        for (len, height) in [(12, 10), (25, 10), (300, 10), (5000, 40), (41, 40), (617, 47)] {
+            let row = |line| mark_rows(len, height, [(line, ())].into_iter()).iter().position(Option::is_some).unwrap();
+            for top in 0..=len - height {
+                let thumb = thumb(top, len, height).unwrap();
+                let (first, last) = (row(top), row(top + height - 1));
+                assert!(first + 1 >= thumb.start && last <= thumb.end, "{len} in {height}, {top} at the top: {first}..={last} and {thumb:?}");
+                assert!(top == 0 || thumb.start > 0, "a change on the first line is hidden");
+                assert!(top == len - height || thumb.len() + 1 >= height || thumb.end < height, "a change on the last line is hidden");
+            }
+        }
+        assert_eq!(mark_rows(40, 4, [(30, 1), (31, 3), (32, 2)].into_iter()), [None, None, None, Some(3)]);
     }
 
     #[test]
