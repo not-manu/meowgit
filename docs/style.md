@@ -78,20 +78,13 @@ darker.
 ## Red, yellow and green are reserved for git
 
 Red, yellow and green mean git state everywhere (deleted/conflict, modified,
-added/untracked), in nvim-tree, mini.diff, lazygit and starship. Nothing else may use
-those hues, including file extension colors. This holds in every theme. Code
-highlighting is the only exception.
+added/untracked), in nvim-tree, mini.diff, lazygit and starship. This holds in every
+theme. Code highlighting and file icons are the only exceptions: git colors the name, the
+file type colors the icon, so an icon can use its real brand color.
 
-`src/theme.rs` currently breaks this: rust, javascript, html, svelte, swift, ruby,
-vue, bash and zig use red/yellow/green brand colors, which makes those files look like
-they have changes. Shift each to the closest allowed hue (orange, magenta, cyan, blue,
-purple) or a Flexoki color. The full reasoning is in
-`~/.dotfiles/config/nvim-lean/AGENTS.md`.
-
-Keep the extension table in sync with `~/.dotfiles/config/nvim-lean/lua/ext.lua`, which
-is the single source of truth (eza's theme is generated from it by
-`~/.dotfiles/config/eza/generate.lua`). Generating mg's table from it, or at least
-checking it in a test, beats copying it by hand.
+Keep the extension table in sync with `~/.dotfiles/config/nvim/lua/ext.lua`, which is the
+single source of truth (eza's theme is generated from it by
+`~/.dotfiles/config/eza/generate.lua`). `matches_dotfiles_ext_lua` checks it.
 
 ## File names
 

@@ -65,29 +65,31 @@ pub fn initials(name: &str) -> String {
 }
 
 const COLORS: &[(&str, u32)] = &[
-    ("rust", 0xBC5215),
+    ("rust", 0xD34516),
     ("cloudflare", 0xFF5F08),
     ("react", 0x58C4DC),
     ("typescript", 0x3178C6),
-    ("javascript", 0xEC8B49),
+    ("npm", 0xCB3837),
+    ("javascript", 0xF7DF1E),
     ("python", 0x5A9FD4),
     ("go", 0x00ACD7),
     ("lua", 0x6F6FE0),
     ("css", 0x9966CC),
-    ("html", 0xCB6120),
+    ("html", 0xE34F26),
     ("astro", 0xF041FF),
-    ("svelte", 0xB74583),
-    ("vue", 0x24837B),
-    ("bash", 0x2F968D),
-    ("zig", 0xF9AE77),
-    ("swift", 0xE47DA8),
+    ("svelte", 0xFF3E00),
+    ("vue", 0x42B883),
+    ("bash", 0x4EAA25),
+    ("zig", 0xF7A41D),
+    ("swift", 0xF05138),
     ("kotlin", 0x7F52FF),
-    ("ruby", 0xA02F6F),
+    ("ruby", 0xCC342D),
     ("nix", 0x7EBAE4),
     ("cpp", 0x659AD2),
     ("latex", 0x008080),
     ("glsl", 0x5586A4),
     ("docker", 0x6172FF),
+    ("json", 0xD0A215),
     ("data", 0xCE5D97),
     ("sql", 0x3AA99F),
     ("text", 0x878580),
@@ -122,7 +124,7 @@ const BY_EXT: &[(&str, &str)] = &[
     ("java", "java"),
     ("tex", "latex"), ("sty", "latex"), ("cls", "latex"),
     ("glsl", "glsl"), ("vert", "glsl"), ("frag", "glsl"),
-    ("json", "data"), ("jsonc", "data"), ("toml", "data"), ("yaml", "data"), ("yml", "data"),
+    ("json", "json"), ("jsonc", "json"), ("toml", "data"), ("yaml", "data"), ("yml", "data"),
     ("md", "markdown"), ("mdx", "markdown"), ("mdenc", "markdown"), ("txt", "text"),
     ("lock", "dim"),
     ("sql", "sql"),
@@ -143,6 +145,18 @@ const BY_NAME: &[(&str, &str)] = &[
     ("wrangler.toml", "cloudflare"),
     ("worker-configuration.d.ts", "cloudflare"),
     ("Dockerfile", "docker"),
+    ("package.json", "npm"), ("package-lock.json", "npm"), (".npmrc", "npm"), (".npmignore", "npm"),
+    ("go.mod", "go"), ("go.sum", "go"),
+    ("Gemfile", "ruby"), ("Rakefile", "ruby"),
+    (".zshrc", "bash"), (".zshenv", "bash"), (".zprofile", "bash"),
+    (".bashrc", "bash"), (".bash_profile", "bash"), (".profile", "bash"),
+    (".dockerignore", "docker"),
+];
+
+const BY_PREFIX: &[(&str, &str)] = &[
+    ("dockerfile", "docker"),
+    ("docker-compose.", "docker"),
+    ("tsconfig.", "typescript"),
 ];
 
 fn lookup<'a>(table: &[(&str, &'a str)], key: &str) -> Option<&'a str> {
@@ -155,7 +169,9 @@ pub fn ext_span(name: &str) -> Option<(usize, Color)> {
     } else {
         name.rfind('.').filter(|&i| i > 0)
     };
+    let lower = name.to_ascii_lowercase();
     let key = lookup(BY_NAME, name)
+        .or_else(|| BY_PREFIX.iter().find(|(prefix, _)| lower.starts_with(prefix)).map(|(_, key)| *key))
         .or_else(|| ext_start.and_then(|i| lookup(BY_EXT, name[i..].rsplit('.').next()?)))
         .or_else(|| name.starts_with('.').then_some("text"))?;
     let color = COLORS.iter().find(|(k, _)| *k == key)?.1;
@@ -189,12 +205,13 @@ mod tests {
     #[test]
     fn matches_dotfiles_ext_lua() {
         let Some(home) = std::env::var_os("HOME") else { return };
-        let path = std::path::Path::new(&home).join(".dotfiles/config/nvim-lean/lua/ext.lua");
+        let path = std::path::Path::new(&home).join(".dotfiles/config/nvim/lua/ext.lua");
         let Ok(lua) = std::fs::read_to_string(path) else { return };
         let colors: Vec<_> = COLORS.iter().map(|(k, v)| (k.to_string(), format!("#{v:06X}"))).collect();
         let owned = |t: &[(&str, &str)]| t.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>();
         assert_eq!(pairs(&lua, "colors"), colors);
         assert_eq!(pairs(&lua, "by_ext"), owned(BY_EXT));
         assert_eq!(pairs(&lua, "by_name"), owned(BY_NAME));
+        assert_eq!(pairs(&lua, "by_prefix"), owned(BY_PREFIX));
     }
 }

@@ -472,7 +472,7 @@ mod tests {
         for (name, _) in all().filter(|(name, _)| *name != TERMINAL) {
             let theme = Theme::named(name);
             let shown = |role| rgb(theme.ink(role, false).color);
-            let others = [BLUE, CYAN, PURPLE, MAGENTA, ORANGE, TAG].into_iter().chain((0..10).map(lane_color)).chain(extension_colors());
+            let others = [BLUE, CYAN, PURPLE, MAGENTA, ORANGE, TAG].into_iter().chain((0..10).map(lane_color));
             for role in others {
                 assert!([RED, YELLOW, GREEN].iter().all(|&git| shown(git) != shown(role)), "{name}: {role} looks like a git state");
             }
