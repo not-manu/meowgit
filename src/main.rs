@@ -1,6 +1,7 @@
 mod app;
 mod avatar;
 mod ci;
+mod clipboard;
 mod config;
 mod diff;
 mod edit;
@@ -39,8 +40,8 @@ use app::App;
 use git::Repo;
 use picker::Picker;
 
-const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1006h";
-const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1000l";
+const MOUSE_ON: &str = "\x1b[?1002h\x1b[?1006h";
+const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1002l";
 static CURSOR_TINTED: AtomicBool = AtomicBool::new(false);
 
 fn main() -> Result<()> {
@@ -153,8 +154,8 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
             app.request_avatars();
         }
         let background = app.job.is_some() || app.pushing.is_some() || app.stats_pending() || app.clean() || app.sad() || app.github.busy() || app.index_busy() || app.search_pending();
-        let busy = app.highlight.is_pending() || app.avatars.is_pending() || app.walking() || background;
-        let wait = Duration::from_millis(if background { 80 } else { 10 });
+        let busy = app.highlight.is_pending() || app.avatars.is_pending() || app.walking() || app.flash.is_some() || background;
+        let wait = Duration::from_millis(if background && app.flash.is_none() { 80 } else { 10 });
         let wait = match app.settling() {
             Some(left) if busy => wait.min(left),
             Some(left) => left,

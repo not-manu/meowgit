@@ -8,7 +8,7 @@ use super::branch_log::{BranchCols, branch_header, branch_row};
 use super::cats::{draw_cat, draw_clean, sad_cat};
 use super::github::check_line;
 use super::lists::{icon_span, sync_color, tag_spans};
-use super::millis;
+use super::{millis, rows};
 use crate::app::{App, View};
 use crate::ci::State;
 use crate::config::ICONS;
@@ -39,11 +39,8 @@ pub(super) fn draw_diff(f: &mut Frame, app: &App, area: Rect) {
     let icons = app.config.on(&ICONS);
     let cols = BranchCols::of(app, area.width as usize);
     let first = app.scroll.min(app.diff.len());
-    let (hunk, picked) = app.marked().unwrap_or_default();
-    let picked = picked.unwrap_or_default();
-    for y in hunk.clone().filter(|i| *i >= first).map(|i| (i - first) as u16).take_while(|y| *y < area.height) {
-        f.render_widget(Paragraph::new("").style(Style::new().bg(UI_FAINT)), Rect { y: area.y + y, height: 1, ..area });
-    }
+    let (hunk, picked) = app.marked();
+    f.render_widget(Paragraph::new("").style(Style::new().bg(UI_FAINT)), rows(&hunk, first, area));
     let lines: Vec<Line> = app.diff[first..]
         .iter()
         .enumerate()
@@ -140,6 +137,12 @@ pub(super) fn draw_diff(f: &mut Frame, app: &App, area: Rect) {
         })
         .collect();
     f.render_widget(Paragraph::new(lines), area);
+    for at in rows(&picked, first, area).positions() {
+        let cell = &mut f.buffer_mut()[at];
+        if ![TAG_BG, YELLOW].contains(&cell.bg) {
+            cell.bg = UI_2;
+        }
+    }
 }
 
 fn code_spans<'a>(

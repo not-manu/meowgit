@@ -27,7 +27,7 @@ use crate::search::Search;
 use crate::themes::Theme;
 use crate::tree::{Nav, TreeView};
 use self::history::History;
-use self::hunks::{Cursor, Kept, Shown, Spot};
+use self::hunks::{Cursor, Flash, Kept, Shown, Spot};
 use self::stage::Queue;
 
 const MAX_DIFF_LINES: usize = 5000;
@@ -119,6 +119,8 @@ pub struct App {
     landing: Option<Spot>,
     picking: Option<(String, usize)>,
     pub cursor: Cursor,
+    pub flash: Option<Flash>,
+    grab: Option<(usize, u16)>,
     rendered: std::collections::HashMap<gix::ObjectId, Rendered>,
     pub scroll: usize,
     pub page: usize,
@@ -178,6 +180,8 @@ impl App {
             landing: None,
             picking: None,
             cursor: Cursor::default(),
+            flash: None,
+            grab: None,
             rendered: std::collections::HashMap::new(),
             scroll: 0,
             page: 20,
@@ -407,13 +411,18 @@ impl App {
             cursor: std::mem::take(&mut self.cursor),
         };
         let (landing, top, spot) = (self.landing.take(), before.top(), before.spot());
+        let flash = self.flash.take();
         match &landing {
             Some(landing) => self.reuse = before.split(&landing.path),
             None => self.highlight.next_generation(),
         }
         self.build_diff(sketch);
         self.reuse.clear();
+        let same = !self.diff.is_empty() && self.diff == before.diff;
         if self.view != View::Status {
+            if same {
+                (self.scroll, self.cursor, self.flash) = (before.scroll, before.cursor, flash);
+            }
             return;
         }
         self.first_hunk();
@@ -421,8 +430,8 @@ impl App {
         if before.row != self.shown {
             return;
         }
-        if landing.is_none() && self.diff == before.diff {
-            (self.scroll, self.cursor) = (before.scroll, before.cursor);
+        if landing.is_none() && same {
+            (self.scroll, self.cursor, self.flash) = (before.scroll, before.cursor, flash);
             return;
         }
         self.stay(before.scroll, top, landing.or(spot));
@@ -528,9 +537,12 @@ impl App {
     }
 
     fn reload_keep(&mut self) {
-        let scroll = self.scroll;
+        let (scroll, cursor, len) = (self.scroll, self.cursor, self.diff.len());
         self.reload_diff(false);
         self.scroll = scroll.min(self.main_len().saturating_sub(1));
+        if self.diff.len() == len {
+            self.cursor = cursor;
+        }
     }
 
     pub fn request_avatars(&mut self) {
@@ -940,6 +952,7 @@ impl App {
         self.poll_index(false);
         self.poll_history();
         self.tick_cat();
+        self.end_flash();
         if self.poll_github() {
             self.rendered.clear();
             let commit = self.log.selected().filter(|_| self.log.open.is_none()).map(|c| c.id);
@@ -993,6 +1006,7 @@ impl App {
         match key.code {
             KeyCode::Char('c') if ctrl => self.quit = true,
             _ if !ctrl && self.view == View::Github && self.github_key(key) => {}
+            _ if !ctrl && self.on_lines() && self.line_key(key) => {}
             _ if !ctrl && self.on_hunks() && self.hunk_key(key) => {}
             KeyCode::Char('c') => self.start_commit(),
             KeyCode::Char('d') if !ctrl && on_commit => self.start_drop(),

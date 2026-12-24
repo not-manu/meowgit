@@ -110,14 +110,20 @@ impl App {
         let mut list = Vec::new();
         let mut add = |key, label, code| list.push(Command::new(key, label, Do::Key(KeyEvent::from(code))));
         let on_commit = self.on_commit();
+        if self.on_lines() && !self.on_hunks() && !self.selecting() {
+            add("v", "select lines", KeyCode::Char('v'));
+        }
         match self.view {
-            View::Status if self.selecting() => {
-                add("space", if self.on_staged() { "unstage selected lines" } else { "stage selected lines" }, KeyCode::Char(' '));
-                add("x", "discard selected lines", KeyCode::Char('x'));
+            _ if self.selecting() => {
+                add("y", "copy selected lines", KeyCode::Char('y'));
+                if self.picked().is_some() {
+                    add("space", if self.on_staged() { "unstage selected lines" } else { "stage selected lines" }, KeyCode::Char(' '));
+                    add("x", "discard selected lines", KeyCode::Char('x'));
+                }
                 add("j", "extend selection down", KeyCode::Char('j'));
                 add("k", "extend selection up", KeyCode::Char('k'));
                 add("o", "move the other end of the selection", KeyCode::Char('o'));
-                add("esc", "back to hunks", KeyCode::Esc);
+                add("esc", "stop selecting", KeyCode::Esc);
             }
             View::Status if self.on_hunks() => {
                 add("space", if self.on_staged() { "unstage hunk" } else { "stage hunk" }, KeyCode::Char(' '));

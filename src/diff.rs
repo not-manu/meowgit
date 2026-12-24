@@ -83,6 +83,15 @@ impl DiffLine {
         self.kind == LineKind::Hunk || self.head
     }
 
+    pub fn copied(&self) -> String {
+        match self.kind {
+            LineKind::Hunk => String::new(),
+            LineKind::Subject | LineKind::Message | LineKind::Stat => self.text.strip_prefix("  ").unwrap_or(&self.text).trim_end().to_string(),
+            LineKind::Meta | LineKind::Check => self.text.replace('\u{1f}', "  ").trim_end().to_string(),
+            _ => self.text.clone(),
+        }
+    }
+
     pub fn source_line(&self) -> Option<(bool, usize)> {
         match (self.new, self.old) {
             (Some(n), _) => Some((true, n as usize - 1)),

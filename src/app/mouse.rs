@@ -4,11 +4,15 @@ use ratatui::layout::Position;
 use super::{App, Focus, PanelHit};
 use crate::popup::Popup;
 
+const JITTER: u16 = 2;
+
 impl App {
     pub fn mouse(&mut self, event: MouseEvent) {
         let at = Position::new(event.column, event.row);
         match event.kind {
             MouseEventKind::Down(MouseButton::Left) => self.click(at),
+            MouseEventKind::Drag(MouseButton::Left) => self.drag(at),
+            MouseEventKind::Up(MouseButton::Left) => self.grab = None,
             MouseEventKind::ScrollDown => self.wheel(at, 1),
             MouseEventKind::ScrollUp => self.wheel(at, -1),
             _ => {}
@@ -16,6 +20,7 @@ impl App {
     }
 
     fn click(&mut self, at: Position) {
+        self.grab = None;
         if let Some(&(_, code)) = self.hits.keys.iter().find(|(r, _)| r.contains(at)) {
             return self.key(KeyEvent::from(code));
         }
@@ -42,9 +47,12 @@ impl App {
         }
         if self.hits.diff.contains(at) {
             self.focus = Focus::Diff;
-            if self.on_hunks() {
+            if self.on_lines() {
                 self.flush();
-                self.click_line(self.scroll + (at.y - self.hits.diff.y).saturating_sub(1) as usize);
+                let (line, len) = (self.scroll + (at.y - self.hits.diff.y).saturating_sub(1) as usize, self.diff.len());
+                self.click_line(line);
+                self.flush();
+                self.grab = Some((line, at.x)).filter(|_| line < len && len == self.diff.len());
             }
             return;
         }
@@ -58,6 +66,15 @@ impl App {
             self.activate();
         } else {
             self.select(i);
+        }
+    }
+
+    fn drag(&mut self, at: Position) {
+        let Some((from, x)) = self.grab.filter(|_| self.on_lines()) else { return };
+        let row = (at.y as usize).checked_sub(self.hits.diff.y as usize + 1);
+        let line = row.map_or(self.scroll.saturating_sub(1), |row| self.scroll + row.min(self.page));
+        if self.selecting() || line != from || at.x.abs_diff(x) > JITTER {
+            self.select_lines(from, line);
         }
     }
 

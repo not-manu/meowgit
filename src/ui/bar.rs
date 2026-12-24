@@ -120,13 +120,23 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
         _ if !app.config.on(&HINTS) => Vec::new(),
         _ if app.view == View::Github => github_keys(app),
         Some(s) if s.typing => vec![("enter", "keep"), ("esc", "cancel")],
-        _ if app.selecting() => vec![("space", if app.on_staged() { "unstage lines" } else { "stage lines" }), ("x", "discard lines"), ("esc", "back"), ("j/k", "extend"), ("o", "other end")],
+        _ if app.selecting() => line_keys(app),
         Some(_) if app.on_hunks() => [&[("n/N", "next match")], hunk_keys(app)].concat(),
         Some(_) => vec![("n/N", "next match"), ("/", "new search"), ("esc", "clear")],
         None if app.on_hunks() => hunk_keys(app).to_vec(),
+        None if app.on_lines() => [&[("v", "lines")], &DIFF_KEYS[..]].concat(),
         None if app.focus == Focus::Diff => DIFF_KEYS.to_vec(),
         None => keys(app).to_vec(),
     }
+}
+
+fn line_keys(app: &App) -> Vec<(&'static str, &'static str)> {
+    let mut keys = vec![("y", "copy")];
+    if app.picked().is_some() {
+        keys.extend([("space", if app.on_staged() { "unstage lines" } else { "stage lines" }), ("x", "discard lines")]);
+    }
+    keys.extend([("esc", "back"), ("j/k", "extend"), ("o", "other end")]);
+    keys
 }
 
 fn hunk_keys(app: &App) -> &'static [(&'static str, &'static str)] {

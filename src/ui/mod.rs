@@ -9,6 +9,8 @@ mod logs;
 mod overlay;
 mod picker;
 
+use std::ops::Range;
+
 use crossterm::event::KeyCode;
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
@@ -63,6 +65,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         draw_palette(f, palette, f.area(), &mut hits);
     }
     app.theme.paint(f.buffer_mut(), hits.popup);
+    if let Some(flash) = app.flash.as_ref().filter(|_| hits.popup.is_none()) {
+        let area = Rect { y: diff.y + 1, height: diff.height.saturating_sub(1), ..diff };
+        app.theme.flash(f.buffer_mut(), rows(&flash.lines, app.scroll, area), flash.percent());
+    }
     app.hits = hits;
 }
 
@@ -173,6 +179,12 @@ fn draw_rows(f: &mut Frame, lines: Vec<Line>, area: Rect) {
         f.buffer_mut().set_style(Rect { y, height: 1, ..area }, line.style);
     }
     f.render_widget(Paragraph::new(lines), area);
+}
+
+fn rows(lines: &Range<usize>, scroll: usize, area: Rect) -> Rect {
+    let row = |line: usize| line.saturating_sub(scroll).min(area.height as usize) as u16;
+    let (top, bottom) = (row(lines.start), row(lines.end));
+    Rect { y: area.y + top, height: bottom - top, ..area }
 }
 
 fn window(sel: usize, len: usize, height: usize) -> usize {

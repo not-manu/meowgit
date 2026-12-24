@@ -106,6 +106,18 @@ impl Theme {
         }
     }
 
+    pub fn flash(&self, buf: &mut Buffer, area: Rect, percent: u32) {
+        let orange = self.ink(ORANGE, false).color;
+        for at in area.intersection(buf.area).positions() {
+            let cell = &mut buf[at];
+            match (cell.bg, orange) {
+                (Color::Rgb(..), Color::Rgb(..)) => cell.bg = Color::from_u32(mix(rgb(cell.bg), rgb(orange), percent)),
+                _ if percent > 0 => cell.modifier.insert(Modifier::REVERSED),
+                _ => {}
+            }
+        }
+    }
+
     fn ink(&self, color: Color, code: bool) -> Look {
         match code.then(|| lookup(&self.code, color)).flatten() {
             Some(look) => look,

@@ -1,11 +1,28 @@
 use std::collections::HashMap;
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent};
 
 use super::{App, Focus, View};
+use crate::clipboard;
 use crate::diff::{self, DiffFile, DiffLine, LineKind, Source, hunk_at, next_hunk, previous_hunk};
 use crate::git::{Kind, Patch};
+
+const FADE: Duration = Duration::from_millis(300);
+const TINT: f32 = 35.0;
+
+pub struct Flash {
+    pub lines: Range<usize>,
+    since: Instant,
+}
+
+impl Flash {
+    pub fn percent(&self) -> u32 {
+        let left = 1.0 - self.since.elapsed().as_secs_f32() / FADE.as_secs_f32();
+        (TINT * left.max(0.0)).round() as u32
+    }
+}
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct Cursor {
@@ -72,22 +89,42 @@ impl App {
         self.view == View::Status && self.focus == Focus::Diff && !self.status.rows.is_empty()
     }
 
+    pub fn on_lines(&self) -> bool {
+        self.focus == Focus::Diff && matches!(self.view, View::Status | View::Log) && !self.diff.is_empty()
+    }
+
     pub fn selecting(&self) -> bool {
-        self.on_hunks() && self.cursor.from.is_some()
+        self.on_lines() && self.cursor.from.is_some()
     }
 
     pub fn on_staged(&self) -> bool {
         self.picked().is_some_and(|(file, _)| file.source == Source::Staged)
     }
 
-    pub fn marked(&self) -> Option<(Range<usize>, Option<Range<usize>>)> {
-        let hunk = self.on_hunks().then(|| hunk_at(&self.diff, self.cursor.at))??;
-        Some((hunk, self.cursor.lines()))
+    pub fn marked(&self) -> (Range<usize>, Range<usize>) {
+        let hunk = hunk_at(&self.diff, self.cursor.at).filter(|_| self.on_hunks());
+        let lines = self.cursor.lines().filter(|_| self.on_lines());
+        (hunk.unwrap_or_default(), lines.unwrap_or_default())
     }
 
     pub fn picked(&self) -> Option<(&DiffFile, Range<usize>)> {
-        let lines = self.cursor.lines().or_else(|| hunk_at(&self.diff, self.cursor.at))?;
+        let lines = match self.cursor.lines() {
+            Some(lines) => changed(&self.diff, lines)?,
+            None => hunk_at(&self.diff, self.cursor.at)?,
+        };
         Some((self.files.get(self.diff.get(lines.start)?.file)?, lines))
+    }
+
+    pub(super) fn line_key(&mut self, key: KeyEvent) -> bool {
+        self.flush();
+        match (key.code, self.cursor.from) {
+            (KeyCode::Char('v'), None) => self.start_lines(),
+            (KeyCode::Char('v') | KeyCode::Esc, Some(_)) => self.stop_lines(),
+            (KeyCode::Char('y'), Some(_)) => self.copy_lines(),
+            (KeyCode::Char('o'), Some(from)) => self.select_lines(self.cursor.at, from),
+            _ => return false,
+        }
+        true
     }
 
     pub(super) fn hunk_key(&mut self, key: KeyEvent) -> bool {
@@ -98,12 +135,6 @@ impl App {
             (KeyCode::Char('d' | 'u'), Some(_)) => {}
             (KeyCode::Char(' '), _) => self.stage_picked(),
             (KeyCode::Char('x'), _) => self.start_discard_picked(),
-            (KeyCode::Char('v'), None) => self.start_lines(),
-            (KeyCode::Char('v') | KeyCode::Esc, Some(_)) => self.stop_lines(),
-            (KeyCode::Char('o'), Some(from)) => {
-                self.cursor = Cursor { at: from, from: Some(self.cursor.at) };
-                self.reveal();
-            }
             _ => return false,
         }
         true
@@ -119,9 +150,34 @@ impl App {
     }
 
     pub(super) fn extend(&mut self, delta: isize) {
-        let Some(hunk) = hunk_at(&self.diff, self.cursor.at) else { return };
-        self.cursor.at = self.cursor.at.saturating_add_signed(delta).clamp(hunk.start, hunk.end - 1);
+        let from = self.cursor.from.unwrap_or(self.cursor.at);
+        self.select_lines(from, self.cursor.at.saturating_add_signed(delta));
+    }
+
+    pub(super) fn select_lines(&mut self, from: usize, at: usize) {
+        let last = self.diff.len().saturating_sub(1);
+        self.cursor = Cursor { at: at.min(last), from: Some(from.min(last)) };
         self.reveal();
+    }
+
+    fn copy_lines(&mut self) {
+        let Some(lines) = self.cursor.lines() else { return };
+        let sha = self.log.selected().map_or("", |c| &c.short);
+        let copied = |l: &DiffLine| if l.kind == LineKind::Meta { format!("{sha}  {}\n", l.copied()) } else { l.copied() + "\n" };
+        let text: String = self.diff[lines.clone()].iter().map(copied).collect();
+        if let Err(e) = clipboard::copy(&text) {
+            self.error = Some(format!("couldn't copy: {e}"));
+            return;
+        }
+        self.cursor = Cursor::on(lines.start);
+        self.follow();
+        self.flash = Some(Flash { lines, since: Instant::now() });
+    }
+
+    pub(super) fn end_flash(&mut self) {
+        if self.flash.take_if(|flash| flash.since.elapsed() >= FADE).is_some() && self.picking.is_some() && !self.selecting() {
+            self.load_diff();
+        }
     }
 
     pub(super) fn follow(&mut self) {
@@ -139,13 +195,20 @@ impl App {
     }
 
     pub(super) fn stop_lines(&mut self) {
-        if self.cursor.from.take().is_some() {
+        if self.cursor.from.take().is_some() && self.view == View::Status {
+            self.follow();
             self.load_diff();
         }
     }
 
     pub(super) fn picking_in(&self) -> Option<(String, usize)> {
-        let (file, lines) = self.picked().filter(|_| self.selecting() && self.landing.is_none())?;
+        if !self.selecting() || self.landing.is_some() {
+            return None;
+        }
+        if self.picking.is_some() {
+            return self.picking.clone();
+        }
+        let (file, lines) = self.picked()?;
         Some((file.path.clone(), diff::block_at(&file.whole, self.diff[lines.start].at?).start))
     }
 
@@ -158,6 +221,14 @@ impl App {
     }
 
     fn start_lines(&mut self) {
+        let shown = self.scroll..self.scroll + self.page.max(1);
+        let near = hunk_at(&self.diff, self.cursor.at).filter(|h| self.on_hunks() && h.start < shown.end && h.end > shown.start);
+        if near.is_none() {
+            let code = || shown.clone().find(|&i| self.diff.get(i).is_some_and(DiffLine::is_source));
+            let at = Some(self.cursor.at).filter(|at| *at > 0 && shown.contains(at)).or_else(code).unwrap_or(self.scroll);
+            return self.select_lines(at, at);
+        }
+        self.picking = None;
         self.show_removed();
         let Some(hunk) = hunk_at(&self.diff, self.cursor.at) else { return };
         let change = |i: &usize| self.diff[*i].kind.is_change();
@@ -169,31 +240,41 @@ impl App {
     }
 
     pub(super) fn click_line(&mut self, line: usize) {
-        let Some(hunk) = hunk_at(&self.diff, line) else { return };
-        self.cursor = match self.cursor.from.filter(|from| hunk.contains(from)) {
-            Some(from) => Cursor { at: line, from: Some(from) },
-            None => {
-                self.stop_lines();
-                Cursor::on(line)
-            }
-        };
+        self.stop_lines();
+        if self.view == View::Log || hunk_at(&self.diff, line).is_some() {
+            self.cursor = Cursor::on(line);
+        }
     }
 
     pub(super) fn picked_patch(&mut self) -> Option<Patch> {
         self.flush();
         let Some((file, lines)) = self.picked().filter(|(_, lines)| self.diff[lines.start].at.is_some()) else {
-            let none = next_hunk(&self.diff, 0).is_none();
-            self.error = Some(if none { "no hunks here, use the file list" } else { "no change here, d and u go to one" }.into());
+            self.error = Some(self.nothing_picked().into());
             return None;
         };
-        if lines.end <= self.scroll || lines.start >= self.scroll + self.page.max(1) {
+        let folded = self.diff[lines.clone()].iter().any(|l| l.mark.is_some());
+        if folded && hunk_at(&self.diff, lines.start) != Some(lines.clone()) {
+            self.error = Some("that's part of a staged change, start with v on it to pick lines".into());
+            return None;
+        }
+        let seen = self.cursor.lines().unwrap_or(lines.clone());
+        if seen.end <= self.scroll || seen.start >= self.scroll + self.page.max(1) {
             self.reveal();
             return None;
         }
         let first = self.diff[lines.start].at?;
-        let chosen = if self.cursor.from.is_some() { first..self.diff[lines.end - 1].at? + 1 } else { diff::block_at(&file.whole, first) };
+        let chosen = if self.cursor.from.is_some() && !folded { first..self.diff[lines.end - 1].at? + 1 } else { diff::block_at(&file.whole, first) };
         let change = self.all_changes.iter().find(|c| c.path == file.path)?.clone();
         Some(Patch { change, staged: file.source == Source::Staged, lines: file.whole.clone(), chosen })
+    }
+
+    fn nothing_picked(&self) -> &'static str {
+        match self.cursor.lines() {
+            Some(lines) if self.diff[lines.clone()].iter().any(|l| l.at.is_some()) => "that's more than one hunk, pick lines from one",
+            Some(_) => "no changes in these lines",
+            None if next_hunk(&self.diff, 0).is_none() => "no hunks here, use the file list",
+            None => "no change here, d and u go to one",
+        }
     }
 
     pub(super) fn land_after(&mut self, patch: &Patch, discard: bool) {
@@ -250,6 +331,13 @@ fn nearest(lines: &[DiffLine], files: &[DiffFile], to: &Spot) -> Option<usize> {
         Some((here.line.abs_diff(to.line), here.source != to.source, hunk.start))
     });
     near.filter(|(far, ..)| *far <= 1).min().map(|(.., at)| at)
+}
+
+fn changed(lines: &[DiffLine], range: Range<usize>) -> Option<Range<usize>> {
+    let change = |i: &usize| lines.get(*i).is_some_and(|l| l.at.is_some());
+    let start = range.clone().find(change)?;
+    let end = range.rev().find(change)? + 1;
+    hunk_at(lines, start).filter(|hunk| end <= hunk.end).map(|_| start..end)
 }
 
 fn around(lines: &[DiffLine], hunk: Range<usize>) -> Range<usize> {
@@ -411,6 +499,27 @@ mod tests {
                 assert_eq!(at, hunk.start, "round {round}");
             }
         }
+    }
+
+    #[test]
+    fn a_selection_stages_only_inside_one_hunk() {
+        let old = numbered(0..20);
+        let work = old.replace("line 5\n", "FIVE\n").replace("line 15\n", "FIFTEEN\n");
+        let (lines, _) = view(&old, &old, &work, true);
+        let hunks = hunks(&lines);
+        assert_eq!((hunks.len(), hunks[0].len()), (2, 2));
+        let (first, second) = (hunks[0].clone(), hunks[1].clone());
+        assert_eq!(changed(&lines, 0..second.start), Some(first.clone()));
+        assert_eq!(changed(&lines, first.end - 1..second.start), Some(first.end - 1..first.end));
+        assert_eq!(changed(&lines, 0..lines.len()), None);
+        assert_eq!(changed(&lines, 0..first.start), None);
+    }
+
+    #[test]
+    fn copies_what_is_on_screen_without_signs() {
+        let mut lines = vec![DiffLine::plain(LineKind::Meta, "ann\u{1f}today"), DiffLine::plain(LineKind::Subject, "  fix it"), DiffLine::plain(LineKind::Message, "    indented")];
+        diff::lines(b"a\n\told\n", b"a\n\tnew  \n", 0, &mut lines);
+        assert_eq!(lines.iter().map(DiffLine::copied).collect::<Vec<_>>(), ["ann  today", "fix it", "  indented", "", "a", "\told", "\tnew  "]);
     }
 
     #[test]

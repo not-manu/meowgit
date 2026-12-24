@@ -146,6 +146,8 @@ Match the delta setup used in lazygit (`~/.dotfiles/config/lazygit/config.yml`):
 - a file shows whole, scrolled to its first change, also when it's partly staged: staged
   parts are marks and the rest is red and green. Folders and commits show only the
   changed parts
+- selected lines get the visual mode gray from nvim (`#343331`) over their own background.
+  Copying them flashes orange, which fades into whatever is below it within 0.3 seconds
 - staging never moves the view or the cursor. Only `d` and `u` go to the next and
   previous hunk
 
