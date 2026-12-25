@@ -70,6 +70,8 @@ const COLORS: &[(&str, u32)] = &[
     ("react", 0x58C4DC),
     ("typescript", 0x3178C6),
     ("npm", 0xCB3837),
+    ("git", 0xF03C2E),
+    ("license", 0xD0A215),
     ("javascript", 0xF7DF1E),
     ("python", 0x5A9FD4),
     ("go", 0x00ACD7),
@@ -151,12 +153,16 @@ const BY_NAME: &[(&str, &str)] = &[
     (".zshrc", "bash"), (".zshenv", "bash"), (".zprofile", "bash"),
     (".bashrc", "bash"), (".bash_profile", "bash"), (".profile", "bash"),
     (".dockerignore", "docker"),
+    (".gitignore", "git"), (".gitattributes", "git"), (".gitmodules", "git"), (".gitkeep", "git"), (".git-blame-ignore-revs", "git"),
+    ("COPYING", "license"),
 ];
 
 const BY_PREFIX: &[(&str, &str)] = &[
     ("dockerfile", "docker"),
     ("docker-compose.", "docker"),
     ("tsconfig.", "typescript"),
+    ("license", "license"),
+    ("licence", "license"),
 ];
 
 fn lookup<'a>(table: &[(&str, &'a str)], key: &str) -> Option<&'a str> {

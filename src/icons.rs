@@ -22,6 +22,7 @@ fn by_name(name: &str) -> Option<char> {
         "favicon.ico" => '\u{e623}',
         ".gitignore" | ".gitattributes" | ".gitmodules" | ".gitkeep" | ".git-blame-ignore-revs" => '\u{e65d}',
         ".gitlab-ci.yml" => '\u{e65c}',
+        ".ds_store" => '\u{f179}',
         ".editorconfig" => '\u{e652}',
         ".prettierrc" | ".prettierignore" => '\u{e6b4}',
         ".eslintrc" | ".eslintignore" => '\u{e655}',
