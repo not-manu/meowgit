@@ -3,9 +3,10 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
+use unicode_width::UnicodeWidthStr;
 
 use super::github::state_glyph;
-use super::{spans_width, spinner};
+use super::{short_path, spans_width, spinner};
 use crate::app::App;
 use crate::config::{EXTENSIONS, ICONS};
 use crate::format::ago;
@@ -39,10 +40,7 @@ pub(super) fn draw_tree(f: &mut Frame, app: &App, tree: &TreeView, commit: bool,
 }
 
 fn tree_line<'a>(row: &'a Row, changes: &[Change], commit: bool, icons: bool, extensions: bool, width: usize) -> Line<'a> {
-    let mut spans = vec![Span::raw("  ")];
-    for level in 0..row.depth {
-        spans.push(if level == 0 { Span::raw("  ") } else { Span::styled("│ ", Style::new().fg(UI)) });
-    }
+    let mut spans = vec![Span::raw("  "), Span::styled(row.guide.as_str(), Style::new().fg(UI))];
     let Some(i) = row.change else {
         let staged = if commit { None } else { stage_color(changes.iter().filter(|c| row.contains(&c.path))) };
         let (marker, marker_fg) = match (icons, row.expanded) {
@@ -53,7 +51,12 @@ fn tree_line<'a>(row: &'a Row, changes: &[Change], commit: bool, icons: bool, ex
         let name = Style::new().fg(staged.unwrap_or(BLUE));
         let name = if row.expanded { name.add_modifier(Modifier::BOLD) } else { name };
         spans.push(Span::styled(format!("{marker} "), Style::new().fg(staged.unwrap_or(marker_fg))));
-        spans.push(Span::styled(row.name.as_str(), name));
+        let room = width.saturating_sub(spans_width(&spans));
+        spans.push(if row.name.width() <= room {
+            Span::styled(row.name.as_str(), name)
+        } else {
+            Span::styled(format!("{}/", short_path(row.name.trim_end_matches('/'), room.saturating_sub(1))), name)
+        });
         return Line::from(spans);
     };
     let change = &changes[i];

@@ -292,7 +292,9 @@ impl App {
         self.log.sel = self.log.sel.min(self.log.commits.len().saturating_sub(1));
         if self.log.open.is_some() {
             let changes = self.commit_changes();
-            self.log.open.iter_mut().for_each(|tree| tree.set_changes(changes.clone()));
+            if let Some(tree) = &mut self.log.open {
+                tree.set_changes(changes);
+            }
         }
     }
 
@@ -851,9 +853,11 @@ impl App {
             return;
         }
         let row = self.status.selected().map(|r| r.path.clone());
-        self.status.set_changes(changes);
-        if self.view == View::Status && self.status.selected().map(|r| &r.path) != row.as_ref() {
+        let kept = self.status.set_changes(changes);
+        if self.view == View::Status && !kept {
             self.focus = Focus::List;
+        } else if self.view == View::Status && self.shown == row {
+            self.shown = self.status.selected().map(|r| r.path.clone());
         }
         self.load_diff();
     }

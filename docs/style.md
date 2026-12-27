@@ -96,6 +96,10 @@ single source of truth (eza's theme is generated from it by
   nvim-tree and eza; the name itself in blue with a blue trailing `/`. With icons on, a
   closed or open folder icon takes the place of the `+` or `-`, blue either way, and
   file icons sit in that same column, so names never move.
+- Folders that hold nothing but one other folder share its row (`apps/web/src/`), like
+  GitHub and VS Code. When the row is too narrow, the start goes first (`…/web/src/`).
+- Tree guides are faint: `├` for each thing in a folder, `└` for the last one, and `│`
+  only while the folder above still has more below. Nothing at the top level.
 - Git status as a single letter before or after the name: `M A D R ? U`, in the git
   colors. Renames as `old -> new`.
 

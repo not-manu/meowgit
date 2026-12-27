@@ -8,7 +8,7 @@ use super::{App, Focus, LOG_PAGE, Log, View};
 use crate::edit::{Edit, Event};
 use crate::git::{Change, Commit, Kind};
 use crate::history::{Row, Walk};
-use crate::tree::TreeView;
+use crate::tree::{TreeView, within};
 
 const FIRST_ROW_WAIT: Duration = Duration::from_millis(12);
 const ROWS_AT_ONCE: usize = 5000;
@@ -280,15 +280,14 @@ impl App {
 
     pub(super) fn select_history_path(&self, tree: &mut TreeView) {
         let Some(path) = self.row_path() else { return };
-        let exact = tree.rows.iter().position(|r| r.path == path);
+        let exact = tree.rows.iter().position(|r| within(&r.path, path));
         let moved = || tree.rows.iter().position(|r| r.change.is_some_and(|i| touches(&tree.changes[i], path)));
         tree.sel = exact.or_else(moved).unwrap_or(0);
     }
 }
 
 fn touches(change: &Change, path: &str) -> bool {
-    let within = |p: &str| path.is_empty() || p.strip_prefix(path).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
-    within(&change.path) || (change.staged == Some(Kind::Renamed) && change.from.as_deref().is_some_and(within))
+    within(&change.path, path) || (change.staged == Some(Kind::Renamed) && change.from.as_deref().is_some_and(|from| within(from, path)))
 }
 
 #[cfg(test)]

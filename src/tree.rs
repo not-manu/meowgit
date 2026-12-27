@@ -10,6 +10,7 @@ struct Dir {
 
 pub struct Row {
     pub depth: usize,
+    pub guide: String,
     pub name: String,
     pub path: String,
     pub change: Option<usize>,
@@ -24,7 +25,7 @@ impl Row {
     pub fn contains(&self, path: &str) -> bool {
         match self.change {
             Some(_) => self.path == path,
-            None => self.path.is_empty() || path.strip_prefix(&self.path).is_some_and(|rest| rest.starts_with('/')),
+            None => within(path, &self.path),
         }
     }
 }
@@ -51,18 +52,17 @@ impl TreeView {
         view
     }
 
-    pub fn set_changes(&mut self, changes: Vec<Change>) {
+    pub fn set_changes(&mut self, changes: Vec<Change>) -> bool {
         let selected = self.selected().map(|r| r.path.clone());
         self.changes = changes;
-        self.rebuild(selected);
+        self.rebuild(selected)
     }
 
-    fn rebuild(&mut self, selected: Option<String>) {
+    fn rebuild(&mut self, selected: Option<String>) -> bool {
         self.rows = rows(&self.changes, &self.collapsed);
-        if let Some(i) = selected.and_then(|path| self.rows.iter().position(|r| r.path == path)) {
-            self.sel = i;
-        }
-        self.sel = self.sel.min(self.rows.len().saturating_sub(1));
+        let kept = selected.and_then(|path| self.rows.iter().position(|r| within(&r.path, &path)));
+        self.sel = kept.unwrap_or(self.sel.min(self.rows.len().saturating_sub(1)));
+        kept.is_some()
     }
 
     pub fn selected(&self) -> Option<&Row> {
@@ -112,6 +112,10 @@ impl TreeView {
     }
 }
 
+pub fn within(path: &str, dir: &str) -> bool {
+    dir.is_empty() || path.strip_prefix(dir).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 pub fn sorts_before(a: &str, b: &str) -> bool {
     sort_keys(a).lt(sort_keys(b))
 }
@@ -136,37 +140,114 @@ fn rows(changes: &[Change], collapsed: &HashSet<String>) -> Vec<Row> {
         return Vec::new();
     }
     let expanded = !collapsed.contains("");
-    let mut out = vec![Row { depth: 0, name: "/".into(), path: String::new(), change: None, expanded }];
+    let mut out = vec![Row { depth: 0, guide: String::new(), name: "/".into(), path: String::new(), change: None, expanded }];
     if expanded {
-        flatten(&root, "", 1, changes, collapsed, &mut out);
+        flatten(&root, "", 1, "", changes, collapsed, &mut out);
     }
     out
 }
 
-fn flatten(dir: &Dir, prefix: &str, depth: usize, changes: &[Change], collapsed: &HashSet<String>, out: &mut Vec<Row>) {
+fn flatten(dir: &Dir, prefix: &str, depth: usize, stem: &str, changes: &[Change], collapsed: &HashSet<String>, out: &mut Vec<Row>) {
+    let mut left = dir.dirs.len() + dir.files.len();
+    let mut guides = || {
+        left -= 1;
+        let (branch, below) = match (depth, left) {
+            (1, _) => ("  ", "  "),
+            (_, 0) => ("└ ", "  "),
+            _ => ("├ ", "│ "),
+        };
+        (format!("{stem}{branch}"), format!("{stem}{below}"))
+    };
     for (name, child) in &dir.dirs {
-        let path = format!("{prefix}{name}");
+        let (guide, stem) = guides();
+        let (path, child) = join(format!("{prefix}{name}"), child, collapsed);
         let expanded = !collapsed.contains(&path);
-        out.push(Row { depth, name: format!("{name}/"), path: path.clone(), change: None, expanded });
+        out.push(Row { depth, guide, name: format!("{}/", &path[prefix.len()..]), path: path.clone(), change: None, expanded });
         if expanded {
-            flatten(child, &format!("{path}/"), depth + 1, changes, collapsed, out);
+            flatten(child, &format!("{path}/"), depth + 1, &stem, changes, collapsed, out);
         }
     }
     let mut files = dir.files.clone();
     files.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
     for (name, i) in files {
-        out.push(Row { depth, name, path: changes[i].path.clone(), change: Some(i), expanded: false });
+        out.push(Row { depth, guide: guides().0, name, path: changes[i].path.clone(), change: Some(i), expanded: false });
     }
+}
+
+fn join<'a>(mut path: String, mut dir: &'a Dir, collapsed: &HashSet<String>) -> (String, &'a Dir) {
+    while dir.files.is_empty()
+        && dir.dirs.len() == 1
+        && !collapsed.contains(&path)
+        && let Some((name, only)) = dir.dirs.first_key_value()
+    {
+        path = format!("{path}/{name}");
+        dir = only;
+    }
+    (path, dir)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn changes(paths: &[&str]) -> Vec<Change> {
+        paths.iter().map(|&path| Change { path: path.into(), ..Default::default() }).collect()
+    }
+
+    fn shown(tree: &TreeView) -> Vec<String> {
+        tree.rows.iter().map(|r| format!("{}{}", r.guide, r.name)).collect()
+    }
+
+    #[test]
+    fn folders_with_one_folder_inside_share_a_row() {
+        let mut tree = TreeView::new(changes(&["apps/web/src/layout.tsx"]));
+        assert_eq!(shown(&tree), ["/", "  apps/web/src/", "  └ layout.tsx"]);
+        tree.select(1);
+        assert!(matches!(tree.expand(false), Nav::Moved));
+        assert_eq!(shown(&tree), ["/", "  apps/web/src/"]);
+        assert!(matches!(tree.expand(true), Nav::Moved));
+        tree.select(2);
+        assert!(matches!(tree.expand(false), Nav::Moved));
+        assert_eq!(tree.sel, 1);
+    }
+
+    #[test]
+    fn guides_end_at_the_last_thing_in_a_folder() {
+        let tree = TreeView::new(changes(&["src/app/a.rs", "src/app/b.rs", "src/ui/c.rs", "src/z.rs", "docs/d.md", "README.md"]));
+        let want = ["/", "  docs/", "  └ d.md", "  src/", "  ├ app/", "  │ ├ a.rs", "  │ └ b.rs", "  ├ ui/", "  │ └ c.rs", "  └ z.rs", "  README.md"];
+        assert_eq!(shown(&tree), want);
+        let tree = TreeView::new(changes(&["src/a/x.rs", "src/b/y.rs"]));
+        assert_eq!(shown(&tree), ["/", "  src/", "  ├ a/", "  │ └ x.rs", "  └ b/", "    └ y.rs"]);
+    }
+
+    #[test]
+    fn the_selected_folder_stays_selected_as_rows_join_and_split() {
+        let mut tree = TreeView::new(changes(&["a.rs", "lib/x.rs", "src/app/b.rs", "src/c.rs"]));
+        tree.select(3);
+        assert_eq!(tree.selected().unwrap().path, "src");
+        assert!(tree.set_changes(changes(&["src/app/b.rs"])));
+        assert_eq!(tree.selected().unwrap().path, "src/app");
+        assert!(tree.set_changes(changes(&["lib/x.rs", "src/app/b.rs", "src/c.rs"])));
+        assert_eq!(tree.selected().unwrap().path, "src/app");
+        assert!(!tree.set_changes(changes(&["lib/x.rs"])));
+    }
+
+    #[test]
+    fn a_closed_folder_stays_closed_when_its_parent_joins_it() {
+        let mut tree = TreeView::new(changes(&["src/app/ui/b.rs", "src/c.rs"]));
+        tree.collapsed.insert("src/app".into());
+        tree.set_changes(changes(&["src/app/ui/b.rs"]));
+        assert_eq!(shown(&tree), ["/", "  src/app/"]);
+        tree.select(1);
+        tree.expand(true);
+        assert_eq!(shown(&tree), ["/", "  src/app/ui/", "  └ b.rs"]);
+        assert_eq!(tree.sel, 1);
+    }
+
     #[test]
     fn sorts_paths_like_the_tree_shows_them() {
         let paths = ["README.md", "b/z.rs", "a.txt", "b/a/deep.rs", "Zed/x", "b/B.rs", "b/a.rs", "abc/x", ".gitignore"];
-        let tree = TreeView::new(paths.map(|path| Change { path: path.into(), ..Default::default() }).to_vec());
+        let tree = TreeView::new(changes(&paths));
         let shown: Vec<&str> = tree.files().into_iter().map(|i| paths[i]).collect();
         assert_eq!(shown.len(), paths.len());
         for (i, a) in shown.iter().enumerate() {
