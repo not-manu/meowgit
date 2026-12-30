@@ -204,10 +204,11 @@ impl Github {
     pub fn open_log(&mut self, back: usize) -> Result<(), &'static str> {
         let (Some(slug), Some(run)) = (self.slug.clone(), &self.run) else { return Err("no run selected") };
         let Some(place) = run.place() else {
+            let state = self.selected_run().map_or(State::Skipped, |r| r.state);
             let none = self.ci.jobs(run.id, true).is_some_and(|jobs| jobs.is_empty());
             return Err(match self.ci.jobs_failed(run.id) {
                 true => "couldn't load the jobs of this run",
-                false if none => "no jobs ran",
+                false if none => state.no_jobs(),
                 false => "still loading the jobs",
             });
         };

@@ -16,6 +16,7 @@ pub enum State {
     Failure,
     Cancelled,
     Skipped,
+    Pending,
     Queued,
     Running,
 }
@@ -28,6 +29,7 @@ impl State {
             ("completed", "cancelled") => State::Cancelled,
             ("completed", "skipped" | "neutral" | "stale") => State::Skipped,
             ("completed", _) => State::Failure,
+            ("pending" | "waiting", _) => State::Pending,
             _ => State::Queued,
         }
     }
@@ -37,18 +39,35 @@ impl State {
             State::Skipped => 0,
             State::Cancelled => 1,
             State::Success => 2,
-            State::Queued => 3,
-            State::Failure => 4,
-            State::Running => 5,
+            State::Pending => 3,
+            State::Queued => 4,
+            State::Failure => 5,
+            State::Running => 6,
         }
     }
 
     pub fn active(self) -> bool {
-        matches!(self, State::Queued | State::Running)
+        matches!(self, State::Pending | State::Queued | State::Running)
+    }
+
+    pub fn took(self, started: i64, completed: i64) -> String {
+        match self {
+            State::Pending if started > 0 => "pending".into(),
+            State::Queued if started > 0 => "queued".into(),
+            _ => duration(started, completed),
+        }
+    }
+
+    pub fn no_jobs(self) -> &'static str {
+        match self {
+            State::Pending => "waiting for another run",
+            State::Queued | State::Running => "no jobs yet",
+            _ => "no jobs ran",
+        }
     }
 
     pub fn from_u32(n: u32) -> State {
-        [State::Success, State::Failure, State::Cancelled, State::Skipped, State::Queued, State::Running][n as usize % 6]
+        [State::Success, State::Failure, State::Cancelled, State::Skipped, State::Pending, State::Queued, State::Running][n as usize % 7]
     }
 }
 
@@ -272,15 +291,16 @@ impl Ci {
                 let short = run.sha.to_hex_with_len(7).to_string();
                 extra.splice(0..0, [run.branch.clone(), short]);
             }
-            let end = if run.state.active() { 0 } else { run.updated };
-            rows.push(row(0, run.state, run.started, end, &run.workflow, extra.join("  ·  ")));
+            let state = run.state;
+            let end = if state.active() { 0 } else { run.updated };
+            rows.push(row(0, state, run.started, end, &run.workflow, extra.join("  ·  ")));
             let failed = self.jobs_failed.contains(&id);
             let Some(jobs) = self.jobs(id, all_steps) else {
                 rows.push(row(1, if failed { State::Skipped } else { State::Queued }, 0, 0, if failed { "couldn't load jobs" } else { "loading jobs" }, String::new()));
                 continue;
             };
             if jobs.is_empty() && all_steps {
-                rows.push(row(1, State::Skipped, 0, 0, "no jobs ran", String::new()));
+                rows.push(row(1, if state.active() { state } else { State::Skipped }, 0, 0, state.no_jobs(), String::new()));
             }
             for job in jobs {
                 if all_steps {
@@ -380,7 +400,9 @@ pub fn glyph(state: State) -> &'static str {
         State::Failure => "✗",
         State::Running => "●",
         State::Queued => "○",
-        State::Cancelled | State::Skipped => "-",
+        State::Pending => "◌",
+        State::Cancelled => "-",
+        State::Skipped => "⊘",
     }
 }
 
@@ -456,6 +478,31 @@ mod tests {
         std::fs::write(&file, "J\tbuild\tcompleted\tfailure\t1\t2\t70\nS\ttest\tcompleted\tfailure\t1\t2\n").unwrap();
         assert_eq!(places(&mut ci), [None, Some(Place { job: 70, step: None }), Some(Place { job: 70, step: Some(0) })]);
         std::fs::remove_dir_all(&ci.dir).unwrap();
+    }
+
+    #[test]
+    fn runs_that_have_not_started_say_why_instead_of_counting() {
+        let mut ci = ci("waiting");
+        let run = |id: u64, status: &str, conclusion: &str| format!("{id}\t{}\t{status}\t{conclusion}\tDeploy\tpush\tmain\t5\t5\t6\ttitle\n", "a".repeat(40));
+        ci.set_runs(&[run(4, "pending", ""), run(3, "completed", "skipped"), run(2, "queued", ""), run(1, "completed", "success")].concat());
+        assert_eq!(ci.runs.iter().map(|r| r.state).collect::<Vec<_>>(), [State::Pending, State::Skipped, State::Queued, State::Success]);
+        assert_eq!(ci.runs.iter().map(|r| r.state.took(r.started, r.updated)).collect::<Vec<_>>(), ["pending", "1s", "queued", "1s"]);
+        assert_eq!(ci.state(&ci.runs[0].sha), Some(State::Queued));
+        assert!(ci.watching());
+        ci.stale.clear();
+        ci.jobs.extend([(4, Vec::new()), (3, Vec::new()), (2, parse_jobs("J\tdeploy\tqueued\t\t5\t-62135596800\t70\n"))]);
+        let mut first = |id| ci.rows(&[id], true).into_iter().flatten().nth(1).map(|r| (r.step.state, r.step.name.trim_end().to_string(), r.step.state.took(r.step.started, r.step.completed))).unwrap();
+        assert_eq!(first(4), (State::Pending, "waiting for another run".into(), String::new()));
+        assert_eq!(first(3), (State::Skipped, "no jobs ran".into(), String::new()));
+        assert_eq!(first(2), (State::Queued, "deploy".into(), "queued".into()));
+        std::fs::remove_dir_all(&ci.dir).unwrap();
+    }
+
+    #[test]
+    fn states_survive_being_packed_into_a_diff_line() {
+        for state in [State::Success, State::Failure, State::Cancelled, State::Skipped, State::Pending, State::Queued, State::Running] {
+            assert_eq!(State::from_u32(state as u32), state);
+        }
     }
 
     #[test]

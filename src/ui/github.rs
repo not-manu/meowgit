@@ -139,13 +139,13 @@ pub(super) fn check_line<'a>(depth: usize, state: State, [started, completed]: [
         _ => TX,
     };
     let style = Style::new().fg(fg).add_modifier(if depth == 0 { Modifier::BOLD } else { Modifier::empty() });
-    let took = ci::duration(started, completed);
+    let took = state.took(started, completed);
     Line::from(vec![
         Span::raw(" ".repeat(2 + depth * 4)),
         state_glyph(state),
         Span::raw(" "),
         Span::styled(name, style),
-        Span::styled(format!("  {took:>6}"), Style::new().fg(TX2)),
+        Span::styled(format!("  {took:>7}"), Style::new().fg(TX2)),
         Span::styled(if extra.is_empty() { String::new() } else { format!("  {extra}") }, Style::new().fg(TX2)),
     ])
 }
@@ -162,7 +162,7 @@ fn draw_runs(f: &mut Frame, app: &App, cursor: Color, area: Rect, top: usize) {
         .enumerate()
         .map(|(i, r)| {
             let time = format!("{:>4}", ago(r.created));
-            let took = if wide { format!("  {:>6}", ci::duration(r.started, if r.state.active() { 0 } else { r.updated })) } else { String::new() };
+            let took = if wide { format!("  {:>7}", r.state.took(r.started, if r.state.active() { 0 } else { r.updated })) } else { String::new() };
             let room = width.saturating_sub(4 + 2 + names + 1 + time.len() + took.len() + 2);
             let line = Line::from(vec![
                 Span::raw("  "),
@@ -185,9 +185,8 @@ pub(super) fn state_glyph(state: State) -> Span<'static> {
     let fg = match state {
         State::Success => GREEN,
         State::Failure => RED,
-        State::Running | State::Queued => YELLOW,
-        State::Cancelled => TX2,
-        State::Skipped => TX3,
+        State::Running | State::Queued | State::Pending => YELLOW,
+        State::Cancelled | State::Skipped => TX2,
     };
     Span::styled(if state == State::Running { pulse() } else { ci::glyph(state) }, Style::new().fg(fg))
 }
