@@ -1,40 +1,40 @@
 ### Benchmark results
 
-2026-12-31, commit bb074a7, on Linux, Intel(R) Xeon(R) 6975P-C, 4 cores.
+2027-01-01, commit 68aa1a3, on Linux, AMD EPYC 9V74 80-Core Processor, 4 cores.
 
 [How it's measured](https://github.com/not-manu/meowgit/blob/main/bench/README.md)
 
 #### git repo, 77,403 commits
 
-|  | meowgit 0.3.22 | lazygit 0.69.0 | gitui 0.28.1 | gitu 0.44.0 | tig 2.6.1 |
+|  | meowgit 0.3.23 | lazygit 0.69.0 | gitui 0.28.1 | gitu 0.44.0 | tig 2.6.1 |
 |---|--:|--:|--:|--:|--:|
-| opens: changed files | **17 ms** | 50 ms | 28 ms | 28 ms | 24 ms |
-| opens: diff | **17 ms** | 65 ms | 32 ms | n/a | n/a |
-| opens: commits | **18 ms** | 90 ms | n/a | 28 ms | n/a |
-| first commit | **2.2 ms** | 17 ms | n/a | n/a | 4.8 ms |
-| next commit | **2.2 ms** | 15 ms | n/a | n/a | 5.4 ms |
-| after holding j | **2.1 ms** | 14 ms | n/a | n/a | 3.6 ms |
-| peak memory, just opened | 34 MB | 67 MB | 32 MB | 41 MB | **15 MB** |
-| peak memory, browsing commits | **37 MB** | 81 MB | n/a | n/a | 66 MB |
-| CPU time, just opened | 62 ms | 1591 ms | 55 ms | 48 ms | **33 ms** |
-| CPU time, browsing commits | **160 ms** | 2594 ms | n/a | n/a | 4904 ms |
+| opens: changed files | **22 ms** | 64 ms | 37 ms | 36 ms | 32 ms |
+| opens: diff | **22 ms** | 77 ms | 43 ms | n/a | n/a |
+| opens: commits | **23 ms** | 113 ms | n/a | 36 ms | n/a |
+| first commit | **2.1 ms** | 19 ms | n/a | n/a | 7.3 ms |
+| next commit | **2.1 ms** | 15 ms | n/a | n/a | 6.8 ms |
+| after holding j | **2.0 ms** | 15 ms | n/a | n/a | 5.9 ms |
+| peak memory, just opened | 35 MB | 67 MB | 32 MB | 41 MB | **15 MB** |
+| peak memory, browsing commits | **37 MB** | 80 MB | n/a | n/a | 66 MB |
+| CPU time, just opened | 80 ms | 1914 ms | 71 ms | 73 ms | **45 ms** |
+| CPU time, browsing commits | **184 ms** | 3229 ms | n/a | n/a | 5640 ms |
 
 #### ratatui repo, 2,145 commits
 
-|  | meowgit 0.3.22 | lazygit 0.69.0 | gitui 0.28.1 | gitu 0.44.0 | tig 2.6.1 |
+|  | meowgit 0.3.23 | lazygit 0.69.0 | gitui 0.28.1 | gitu 0.44.0 | tig 2.6.1 |
 |---|--:|--:|--:|--:|--:|
-| opens: changed files | **15 ms** | 35 ms | 19 ms | 28 ms | **15 ms** |
-| opens: diff | **15 ms** | 40 ms | 20 ms | n/a | n/a |
-| opens: commits | **16 ms** | 57 ms | n/a | 28 ms | n/a |
-| first commit | **2.0 ms** | 6.1 ms | n/a | n/a | 2.5 ms |
-| next commit | **2.0 ms** | 5.3 ms | n/a | n/a | 2.4 ms |
-| after holding j | **2.1 ms** | 4.9 ms | n/a | n/a | **2.1 ms** |
-| peak memory, just opened | 22 MB | 30 MB | 16 MB | 15 MB | **6.8 MB** |
+| opens: changed files | **18 ms** | 42 ms | 24 ms | 32 ms | 19 ms |
+| opens: diff | **18 ms** | 51 ms | 26 ms | n/a | n/a |
+| opens: commits | **20 ms** | 72 ms | n/a | 32 ms | n/a |
+| first commit | **2.0 ms** | 6.0 ms | n/a | n/a | 2.9 ms |
+| next commit | **1.9 ms** | 5.9 ms | n/a | n/a | 2.7 ms |
+| after holding j | **1.9 ms** | 5.8 ms | n/a | n/a | 2.7 ms |
+| peak memory, just opened | 21 MB | 29 MB | 16 MB | 15 MB | **6.9 MB** |
 | peak memory, browsing commits | 23 MB | 33 MB | n/a | n/a | **10 MB** |
-| CPU time, just opened | 52 ms | 199 ms | 29 ms | 33 ms | **15 ms** |
-| CPU time, browsing commits | **146 ms** | 751 ms | n/a | n/a | 306 ms |
+| CPU time, just opened | 62 ms | 252 ms | 37 ms | 42 ms | **19 ms** |
+| CPU time, browsing commits | **160 ms** | 865 ms | n/a | n/a | 404 ms |
 
-Program size: meowgit 18.8 MB, lazygit 23.0 MB, gitui 14.9 MB, gitu 46.6 MB, tig 0.8 MB.
+Program size: meowgit 19.0 MB, lazygit 23.0 MB, gitui 14.9 MB, gitu 46.6 MB, tig 0.8 MB.
 
 
 ### meowgit over time
@@ -45,6 +45,7 @@ Runs can land on different machines, so small changes are noise.
 
 |  | version | opens: changed files | opens: diff | opens: commits | first commit | next commit | after holding j | peak memory, just opened | peak memory, browsing commits |
 |---|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| 2027-01-01 | 0.3.23 (68aa1a3) | 22 ms | 22 ms | 23 ms | 2.1 ms | 2.1 ms | 2.0 ms | 35 MB | 37 MB |
 | 2026-12-31 | 0.3.22 (bb074a7) | 17 ms | 17 ms | 18 ms | 2.2 ms | 2.2 ms | 2.1 ms | 34 MB | 37 MB |
 | 2026-12-28 | 0.3.21 (5f6dcd2) | 22 ms | 22 ms | 23 ms | 2.1 ms | 2.1 ms | 2.1 ms | 35 MB | 37 MB |
 | 2026-12-27 | 0.3.21 (5f6dcd2) | 17 ms | 17 ms | 18 ms | 2.1 ms | 2.1 ms | 2.0 ms | 34 MB | 37 MB |
@@ -61,6 +62,7 @@ Runs can land on different machines, so small changes are noise.
 
 |  | version | opens: changed files | opens: diff | opens: commits | first commit | next commit | after holding j | peak memory, just opened | peak memory, browsing commits |
 |---|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| 2027-01-01 | 0.3.23 (68aa1a3) | 18 ms | 18 ms | 20 ms | 2.0 ms | 1.9 ms | 1.9 ms | 21 MB | 23 MB |
 | 2026-12-31 | 0.3.22 (bb074a7) | 15 ms | 15 ms | 16 ms | 2.0 ms | 2.0 ms | 2.1 ms | 22 MB | 23 MB |
 | 2026-12-28 | 0.3.21 (5f6dcd2) | 18 ms | 18 ms | 19 ms | 2.0 ms | 1.9 ms | 1.9 ms | 22 MB | 23 MB |
 | 2026-12-27 | 0.3.21 (5f6dcd2) | 14 ms | 14 ms | 15 ms | 2.0 ms | 2.0 ms | 1.9 ms | 22 MB | 23 MB |
