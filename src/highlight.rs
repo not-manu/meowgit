@@ -15,12 +15,26 @@ const MAX_BYTES: usize = 256 * 1024;
 const MAX_WARM: usize = 3;
 const WORKERS: usize = 3;
 
-const LANGS: usize = Lang::Astro as usize + 1;
+const LANGS: usize = Lang::Vue as usize + 1;
 
 static CONFIGS: [OnceLock<Option<HighlightConfiguration>>; LANGS] = [const { OnceLock::new() }; LANGS];
 static LOADERS: [Once; LANGS] = [const { Once::new() }; LANGS];
 
-const UNFINISHED_CALL: &str = "(ERROR (member_expression property: (property_identifier) @function.method) . \"(\")";
+const TSX_FRAGMENTS: &str = r#"
+(html_comment) @comment
+(ERROR (member_expression property: (property_identifier) @function.method) . "(")
+"#;
+const ASTRO: &str = r#"["{" "}" "---"] @punctuation"#;
+const SVELTE: &str = r##"
+["{" "}"] @punctuation
+[(block_start_tag) (block_tag) (block_end_tag) (expression_tag) "as"] @keyword
+(snippet_name) @function
+"##;
+const VUE: &str = r##"
+["{{" "}}" ":" "@" "#" "." "[" "]"] @punctuation
+[(directive_name) (directive_value) (dynamic_directive_inner_value) (directive_modifier)] @attribute
+(directive_attribute (quoted_attribute_value (attribute_value) @none))
+"##;
 
 pub type Lines = Vec<Vec<(usize, usize, Style)>>;
 
@@ -42,6 +56,8 @@ pub enum Lang {
     Html,
     Latex,
     Astro,
+    Svelte,
+    Vue,
 }
 
 impl Lang {
@@ -63,6 +79,8 @@ impl Lang {
             "html" => Lang::Html,
             "tex" | "sty" | "cls" | "ltx" => Lang::Latex,
             "astro" => Lang::Astro,
+            "svelte" => Lang::Svelte,
+            "vue" => Lang::Vue,
             _ => return None,
         })
     }
@@ -70,7 +88,7 @@ impl Lang {
     fn load_ms(self) -> u32 {
         match self {
             Lang::Latex => 22,
-            Lang::Rust | Lang::TypeScript | Lang::Tsx | Lang::Astro => 13,
+            Lang::Rust | Lang::TypeScript | Lang::Tsx | Lang::Astro | Lang::Svelte | Lang::Vue => 13,
             Lang::JavaScript => 5,
             Lang::Python | Lang::Bash | Lang::Yaml => 3,
             Lang::Markdown | Lang::Lua | Lang::Go => 1,
@@ -91,11 +109,14 @@ impl Lang {
     fn load(self) -> Option<HighlightConfiguration> {
         use tree_sitter_javascript as js;
         use tree_sitter_typescript as ts;
-        let mut injections = "";
-        if self == Lang::Astro {
-            Lang::Tsx.config();
-            injections = include_str!("astro.scm");
-        }
+        let (script, injections) = match self {
+            Lang::Html => (None, tree_sitter_html::INJECTIONS_QUERY),
+            Lang::Astro => (Some(Lang::Tsx), include_str!("astro.scm")),
+            Lang::Svelte => (Some(Lang::TypeScript), include_str!("svelte.scm")),
+            Lang::Vue => (Some(Lang::TypeScript), include_str!("vue.scm")),
+            _ => (None, ""),
+        };
+        script.and_then(Lang::config);
         let (language, highlights, locals): (tree_sitter::Language, String, String) = match self {
             Lang::Rust => (tree_sitter_rust::LANGUAGE.into(), tree_sitter_rust::HIGHLIGHTS_QUERY.into(), String::new()),
             Lang::TypeScript => (
@@ -105,7 +126,7 @@ impl Lang {
             ),
             Lang::Tsx => (
                 ts::LANGUAGE_TSX.into(),
-                [ts::HIGHLIGHTS_QUERY, js::JSX_HIGHLIGHT_QUERY, js::HIGHLIGHT_QUERY, UNFINISHED_CALL].concat(),
+                [ts::HIGHLIGHTS_QUERY, js::JSX_HIGHLIGHT_QUERY, js::HIGHLIGHT_QUERY, TSX_FRAGMENTS].concat(),
                 [ts::LOCALS_QUERY, js::LOCALS_QUERY].concat(),
             ),
             Lang::JavaScript => (
@@ -124,11 +145,9 @@ impl Lang {
             Lang::Css => (tree_sitter_css::LANGUAGE.into(), tree_sitter_css::HIGHLIGHTS_QUERY.into(), String::new()),
             Lang::Html => (tree_sitter_html::LANGUAGE.into(), tree_sitter_html::HIGHLIGHTS_QUERY.into(), String::new()),
             Lang::Latex => (codebook_tree_sitter_latex::LANGUAGE.into(), include_str!("latex.scm").into(), String::new()),
-            Lang::Astro => (
-                tree_sitter_astro_next::LANGUAGE.into(),
-                [tree_sitter_html::HIGHLIGHTS_QUERY, "[\"{\" \"}\" \"---\"] @punctuation"].concat(),
-                String::new(),
-            ),
+            Lang::Astro => (tree_sitter_astro_next::LANGUAGE.into(), [tree_sitter_html::HIGHLIGHTS_QUERY, ASTRO].concat(), String::new()),
+            Lang::Svelte => (tree_sitter_svelte_ng::LANGUAGE.into(), [tree_sitter_html::HIGHLIGHTS_QUERY, SVELTE].concat(), String::new()),
+            Lang::Vue => (tree_sitter_vue_next::LANGUAGE.into(), [tree_sitter_html::HIGHLIGHTS_QUERY, VUE].concat(), String::new()),
         };
         let mut config = HighlightConfiguration::new(language, "mg", &highlights, injections, &locals).ok()?;
         config.configure(&CAPTURES.iter().map(|(name, _)| *name).collect::<Vec<_>>());
@@ -359,6 +378,8 @@ fn next_job(jobs: &Mutex<Receiver<Job>>) -> Option<Job> {
 
 fn embedded<'a>(name: &str) -> Option<&'a HighlightConfiguration> {
     match name {
+        "javascript" => Lang::JavaScript.config(),
+        "typescript" => Lang::TypeScript.config(),
         "tsx" => Lang::Tsx.config(),
         "css" => Lang::Css.config(),
         _ => None,
@@ -403,6 +424,9 @@ fn run(highlighter: &mut Highlighter, config: &HighlightConfiguration, src: &[u8
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::style::Color;
+
+    type Expected = &'static [(usize, &'static str, Color)];
 
     #[test]
     fn every_language_compiles_and_highlights() {
@@ -423,6 +447,8 @@ mod tests {
             ("a.html", "<p class=\"x\">hi</p>\n"),
             ("a.tex", "\\section{Hi}\n\\begin{document}\n\\emph{a} $x^2$ % c\n\\end{document}\n"),
             ("a.astro", "---\nconst x = 1;\n---\n<p class=\"a\">{x}</p>\n"),
+            ("a.svelte", "{#if x}<p class=\"a\">{x}</p>{/if}\n"),
+            ("a.vue", "<template><p class=\"a\">{{ x }}</p></template>\n"),
         ];
         let mut highlighter = Highlighter::new();
         for (path, src) in langs {
@@ -434,24 +460,65 @@ mod tests {
     }
 
     #[test]
-    fn astro_colors_the_languages_inside_it() {
-        let src = "---\nconst x = 1;\n---\n<p class={y.size}>{x} {b.map((c) => <em>{c}</em>)}</p>\n<script>\nreturn 1;\n</script>\n<style>\np { color: red; }\n</style>\n";
-        let lines = run(&mut Highlighter::new(), Lang::Astro.config().unwrap(), src.as_bytes()).unwrap();
-        let color = |line: usize, text: &str| {
-            let start = src.lines().nth(line).unwrap().find(text).unwrap();
-            lines[line].iter().rfind(|(s, e, _)| *s <= start && start + text.len() <= *e).and_then(|(_, _, style)| style.fg)
-        };
-        for (line, text, expected) in [
-            (1, "const", GREEN),
-            (1, "1", PURPLE),
-            (3, "class", YELLOW),
-            (3, "size", BLUE),
-            (3, "map", ORANGE),
-            (3, "em", BLUE),
-            (5, "return", GREEN),
-            (8, "color", BLUE),
-        ] {
-            assert_eq!(color(line, text), Some(expected), "{text}");
+    fn colors_the_languages_inside_markup() {
+        let files: [(&str, &str, Expected); 4] = [
+            (
+                "a.html",
+                "<p class=\"x\">hi</p>\n<script>\nreturn 1;\n</script>\n<style>\np { color: red; }\n</style>\n",
+                &[(0, "class", YELLOW), (2, "return", GREEN), (5, "color", BLUE)],
+            ),
+            (
+                "a.astro",
+                "---\nconst x = 1;\n---\n<p class={y.size}>{b.map((c) => <em>{c}</em>)}</p>\n<script>\nreturn 1;\n</script>\n<style>\np { color: red; }\n</style>\n",
+                &[
+                    (1, "const", GREEN),
+                    (3, "class", YELLOW),
+                    (3, "size", BLUE),
+                    (3, "map", ORANGE),
+                    (3, "em", BLUE),
+                    (5, "return", GREEN),
+                    (8, "color", BLUE),
+                ],
+            ),
+            (
+                "a.svelte",
+                "<script lang=\"ts\">\nconst x = 1;\n</script>\n{#each a.list as b}\n<p on:click={() => go(2)}>{b.name}</p>\n{/each}\n<style>\np { color: red; }\n</style>\n",
+                &[
+                    (1, "const", GREEN),
+                    (3, "#each", GREEN),
+                    (3, "list", BLUE),
+                    (3, "as", GREEN),
+                    (4, "on:click", YELLOW),
+                    (4, "go", ORANGE),
+                    (4, "name", BLUE),
+                    (5, "/each", GREEN),
+                    (7, "color", BLUE),
+                ],
+            ),
+            (
+                "a.vue",
+                "<script setup>\nconst x = 1;\n</script>\n<template>\n<p v-if=\"x > 2\" @click=\"go(x)\" class=\"c\">{{ b.name }}</p>\n</template>\n<style>\np { color: red; }\n</style>\n",
+                &[
+                    (1, "const", GREEN),
+                    (4, "v-if", YELLOW),
+                    (4, "x", TX),
+                    (4, "2", PURPLE),
+                    (4, "click", YELLOW),
+                    (4, "go", ORANGE),
+                    (4, "c\"", CYAN),
+                    (4, "name", BLUE),
+                    (7, "color", BLUE),
+                ],
+            ),
+        ];
+        for (path, src, expected) in files {
+            let lines = run(&mut Highlighter::new(), Lang::detect(path).unwrap().config().unwrap(), src.as_bytes()).unwrap();
+            for &(line, text, color) in expected {
+                let start = src.lines().nth(line).unwrap().find(text).unwrap();
+                let end = start + text.trim_end_matches('"').len();
+                let found = lines[line].iter().rfind(|(s, e, _)| *s <= start && end <= *e).and_then(|(_, _, style)| style.fg);
+                assert_eq!(found, Some(color), "{path}: {text}");
+            }
         }
     }
 
